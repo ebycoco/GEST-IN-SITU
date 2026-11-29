@@ -4,6 +4,15 @@ Toutes les modifications notables de ce projet seront documentées dans ce fichi
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.0.0/)
 et ce projet adhère au [Versionnage Sémantique](https://semver.org/spec/v2.0.0.html).
 
+## [2.28.1] - 2026-11-29
+
+### 🛠️ Corrections & Fiabilité
+- **Vue d'ensemble de l'opérateur de vérification : semaine, mois et année exacts.** « Cette semaine » compte désormais du lundi au dimanche (avant : les 8 derniers jours) et « Ce mois » à partir du 1er du mois (avant : les 31 derniers jours). Les dates de délivrance situées dans le futur à la suite d'une mauvaise saisie ne sont plus comptées. Le libellé « 7 derniers jours » de l'écran de recherche devient « Cette semaine ».
+
+### ℹ️ À savoir (administrateurs)
+- Aucune migration de base locale dans cette version : `SCHEMA_VERSION` reste à 73.
+- **Application téléphone (publiée séparément)** : vue d'ensemble de l'opérateur (retraits du jour, de la semaine, du mois et de l'année), nom du site dans l'en-tête, bouton « Actualiser » et mise à jour sans réinstallation. Le site téléphone est hébergé à part et n'est pas inclus dans le paquet Windows ; la migration Supabase `0022` qu'il utilise est déjà appliquée en production.
+
 ## [2.28.0] - 2026-11-24
 
 ### 🚨 Sécurité

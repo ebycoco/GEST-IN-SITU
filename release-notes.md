@@ -1,11 +1,10 @@
-# GEST-IN-SITU — Prochaine version (non publiée)
-
-## 🚀 Nouveautés & Ergonomie
-
-- **Application téléphone : Vue d'ensemble, nom du site et bouton « Actualiser ».** L'opérateur de vérification voit ses retraits du jour, de la semaine (du lundi au dimanche), du mois et de l'année, ainsi que son travail du jour. Le nom du site s'affiche dans l'en-tête. « Actualiser » recharge l'écran affiché sans déconnecter. Nécessite la migration serveur 0022 avant publication du site téléphone.
-
-- **Application téléphone : mise à jour sans réinstallation.** L'application détecte une nouvelle version publiée. Elle se recharge seule sur l'écran de connexion, et propose « Mettre à jour » à l'opérateur connecté. Elle ne recharge jamais pendant un retrait.
+# GEST-IN-SITU — Release v2.28.1 (2026-11-29)
 
 ## 🛠️ Corrections & Fiabilité
 
 - **Vue d'ensemble de l'opérateur de vérification : semaine, mois et année exacts.** « Cette semaine » compte désormais du lundi au dimanche (avant : les 8 derniers jours) et « Ce mois » à partir du 1er du mois (avant : les 31 derniers jours). Les dates de délivrance situées dans le futur à la suite d'une mauvaise saisie ne sont plus comptées. Le libellé « 7 derniers jours » de l'écran de recherche devient « Cette semaine ».
+
+## ℹ️ À savoir
+
+- Aucune migration de base locale dans cette version : la base du poste n'est pas modifiée.
+- **Application téléphone (publiée séparément)** : la vue d'ensemble de l'opérateur, le nom du site, le bouton « Actualiser » et la mise à jour sans réinstallation sont disponibles sur le site téléphone. Rien à faire sur les postes Windows.
