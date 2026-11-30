@@ -1398,7 +1398,7 @@ rester seule (le téléphone n'a alors plus aucun accès aux cartes).
 fichier), test `0023` **31/31** (annulé, aucun résidu). Test 0022 rejoué le même jour :
 9/11 — les 2 écarts (cas 1 et 3) viennent des dates fixes du test (prévu pour le
 2026-11-25, joué un lundi 2026-11-30 : aujourd'hui 2 / semaine 2 au lieu de 3 / 5 ; mois 7
-et année 9 conformes), pas de 0023. Test 0020 non rejoué. **Production : NON appliquée.**
+et année 9 conformes), pas de 0023. Test 0020 non rejoué. **Production : appliquée le 2026-11-30** (apply_migration, après publication du site téléphone de dev) ; contrôle : `fn_mobile_controle_site` ABOBO = OK le 2026-12-03 23:59:59 UTC, LICENCE_EXPIREE le 2026-12-04 00:00 UTC ; BOCANDA OK ; droits : authenticated exécute seulement les 3 fonctions du téléphone, anon rien. Site téléphone de production publié le même jour.
 
 **Ordre conseillé en production** : publier d'abord le site téléphone qui connaît les codes
 `SITE_SUSPENDU` / `LICENCE_EXPIREE` (`mobile/src/lib/codes.ts`, `messageFinSession`) ; un

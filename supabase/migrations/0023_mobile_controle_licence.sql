@@ -86,8 +86,7 @@
 --
 -- Application : dev ajadkziqaskadlzboeqo : appliquee le 2026-11-30, test 31/31
 -- (voir README, section « 0023 »).
--- Production itvyayakwgzvfqvdrgyv : NON appliquee (geste utilisateur, apres
--- 0020 / 0022).
+-- Production itvyayakwgzvfqvdrgyv : appliquee le 2026-11-30 (accord utilisateur).
 -- Test : supabase/tests/0023_mobile_controle_licence.test.sql
 -- ============================================================
 
