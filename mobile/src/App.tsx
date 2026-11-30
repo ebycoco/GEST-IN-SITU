@@ -27,7 +27,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { attendreSiAJour, PERIME } from './lib/actualiser';
 import { delivrer, fermerSession, mesStats, rechercher, restaurerSession, type Appel, type Criteres, type EchecAppel, type ReponseRetrait, type SessionInfo } from './lib/api';
 import { etatFiche, type Carte, type ResultatRecherche } from './lib/cards';
-import { messageRetrait, type Message } from './lib/codes';
+import { messageFinSession, messageRetrait, type Message } from './lib/codes';
 import { RequestIdKeeper, SendGuard } from './lib/delivery';
 import { Generation } from './lib/generation';
 import { IdleClock } from './lib/idleLock';
@@ -100,13 +100,9 @@ const MSG_CARTE_ABSENTE: Message = {
   texte: 'La recherche ne renvoie plus cette carte. Les informations affichées n\'ont pas été actualisées.',
   variante: 'warn',
 };
-// COMPTE_INACTIF (audit E6 P2-9) : la deconnexion est faite tout de suite ; ce message
-// s'affiche sur l'ecran de connexion.
-const MSG_COMPTE_INACTIF: Message = {
-  titre: 'Compte désactivé',
-  texte: 'Votre compte n\'est plus actif : vous avez été déconnecté. Contactez votre administrateur.',
-  variante: 'err',
-};
+// COMPTE_INACTIF (audit E6 P2-9), SITE_SUSPENDU et LICENCE_EXPIREE (0023) : la deconnexion
+// est faite tout de suite ; le message (messageFinSession, lib/codes.ts) s'affiche sur
+// l'ecran de connexion.
 
 export function App() {
   const enLigne = useEnLigne();
@@ -337,7 +333,8 @@ export function App() {
         else if (!statsSilencieux.current) setAvisActu(r.echec === 'reseau' ? MSG_HORS_LIGNE_ACTUALISER : MSG_SERVEUR);
         return;
       }
-      if (r.data.code === 'COMPTE_INACTIF') return deconnecter(MSG_COMPTE_INACTIF);
+      const fin = messageFinSession(r.data.code);
+      if (fin) return deconnecter(fin);
       if (r.data.code !== 'OK') {
         if (!statsSilencieux.current) setAvisActu(MSG_SERVEUR);
         return;
@@ -388,7 +385,8 @@ export function App() {
       return;
     }
     const d = r.data;
-    if (d.code === 'COMPTE_INACTIF') return deconnecter(MSG_COMPTE_INACTIF);
+    const fin = messageFinSession(d.code);
+    if (fin) return deconnecter(fin);
     if (d.code !== 'OK') return setAvisActu(MSG_SERVEUR);
     // Aucun resultat : la liste affichee est conservee, avec un message.
     if (d.resultats.length === 0) return setAvisActu(depart.v === 'fiche' ? MSG_CARTE_ABSENTE : MSG_AUCUN);
@@ -416,7 +414,8 @@ export function App() {
       return;
     }
     const d = r.data;
-    if (d.code === 'COMPTE_INACTIF') return deconnecter(MSG_COMPTE_INACTIF);
+    const fin = messageFinSession(d.code);
+    if (fin) return deconnecter(fin);
     if (d.code === 'PARAMETRES_INVALIDES') return setMsgRecherche(MSG_PARAM_RECHERCHE);
     if (d.code !== 'OK') return setMsgRecherche(MSG_SERVEUR);
     if (d.resultats.length === 0) return setMsgRecherche(MSG_AUCUN);
@@ -440,10 +439,11 @@ export function App() {
       setVue({ v: 'succes', carte, date: rep.dateDelivrance, form });
       return;
     }
-    if (rep.code === 'COMPTE_INACTIF') {
+    const fin = messageFinSession(rep.code);
+    if (fin) {
       // Reponse definitive levee avant toute ecriture : deconnexion immediate.
       requetes.current.clear();
-      deconnecter(MSG_COMPTE_INACTIF);
+      deconnecter(fin);
       return;
     }
     if (rep.code === 'REPONSE_ILLISIBLE') {
@@ -533,7 +533,8 @@ export function App() {
         setAvisInconnu(traiterEchec(r.echec, true));
         return;
       }
-      if (r.data.code === 'COMPTE_INACTIF') return deconnecter(MSG_COMPTE_INACTIF);
+      const fin = messageFinSession(r.data.code);
+      if (fin) return deconnecter(fin);
       const c = r.data.code === 'OK' ? r.data.resultats.find((x) => x.sync_id === ctx.carte.sync_id) : undefined;
       if (!c) {
         setAvisInconnu({
@@ -552,7 +553,7 @@ export function App() {
           return;
         }
         const code = d.value.data.code;
-        if (code === 'OK' || code === 'DEJA_DELIVREE' || code === 'COMPTE_INACTIF') {
+        if (code === 'OK' || code === 'DEJA_DELIVREE' || messageFinSession(code) !== null) {
           appliquerReponse(c, ctx.form, d.value.data, ctx.criteres);
         } else {
           // Ex. HORS_CENTRE : carte non classee dont le centre a ete recalcule par CE
@@ -587,7 +588,8 @@ export function App() {
     const aJour = generation.current.ticket();
     const r = await rechercher(criteres);
     if (!aJour()) return;
-    if (r.ok && r.data.code === 'COMPTE_INACTIF') return deconnecter(MSG_COMPTE_INACTIF);
+    const fin = r.ok ? messageFinSession(r.data.code) : null;
+    if (fin) return deconnecter(fin);
     if (r.ok && r.data.code === 'OK') {
       const c = r.data.resultats.find((x) => x.sync_id === carte.sync_id);
       if (c) {

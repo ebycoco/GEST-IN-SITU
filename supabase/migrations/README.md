@@ -314,6 +314,17 @@ présente mise en place — voir limitation ci-dessous.
   `DROP FUNCTION IF EXISTS public.fn_mobile_mes_stats();`. Après 0022 il y a 6 fonctions
   `fn_mobile_*` : le contrôle « 5 fonctions » de 0020 (cas 0 de son test et requête de la
   section « 0020 ») ne vaut que sans 0022.
+- **`0023_mobile_controle_licence.sql`** — version téléphone, fermeture de la faille « licence
+  expirée / site suspendu » pendant une session déjà ouverte (avant 0023, seul le hook la
+  coupait, au renouvellement du jeton, ~1 h). Nouvelle aide interne
+  `fn_mobile_controle_site(JSONB, TIMESTAMPTZ)` (mêmes règles que le hook 0018 : types
+  tolérants, règle A1, date illisible ou nulle = pas de blocage, `is_permanent` = jamais
+  expiré, site absent = suspendu) et `fn_mobile_operateur()` remplacée (même signature,
+  mêmes droits) : après les contrôles existants, hors SUPER ADMIN principal, renvoie
+  `{"code":"SITE_SUSPENDU"}` ou `{"code":"LICENCE_EXPIREE"}`. Les 3 fonctions du téléphone
+  (recherche, remise, vue d'ensemble) le renvoient avant toute lecture ou écriture de carte
+  (aucune n'est modifiée). Aucune table, politique, index ni droit `anon`. **Dépend de 0020.**
+  Test : `supabase/tests/0023_mobile_controle_licence.test.sql`. Détails : section « 0023 ».
 - **`dev_align_rls_prod.sql`** — **DEV UNIQUEMENT, NE PAS APPLIQUER EN PROD**, hors
   numérotation : aligne la RLS du dev sur l'état réel de la prod (politiques
   `allow_all_operations_*`), pour des essais représentatifs. Déjà appliqué sur le dev le
@@ -1380,6 +1391,67 @@ Puis l'empreinte anon (section 0013) : identique.
 rester seule (le téléphone n'a alors plus aucun accès aux cartes).
 
 **Production : NON appliquées (0019, 0020).** Prérequis : plan mobile, section « Prérequis prod ».
+
+## 0023 : contrôle licence / site dans les fonctions du téléphone
+
+**État** : **Dev : appliquée le 2026-11-30** (`apply_migration` MCP, corps identique au
+fichier), test `0023` **31/31** (annulé, aucun résidu). Test 0022 rejoué le même jour :
+9/11 — les 2 écarts (cas 1 et 3) viennent des dates fixes du test (prévu pour le
+2026-11-25, joué un lundi 2026-11-30 : aujourd'hui 2 / semaine 2 au lieu de 3 / 5 ; mois 7
+et année 9 conformes), pas de 0023. Test 0020 non rejoué. **Production : NON appliquée.**
+
+**Ordre conseillé en production** : publier d'abord le site téléphone qui connaît les codes
+`SITE_SUSPENDU` / `LICENCE_EXPIREE` (`mobile/src/lib/codes.ts`, `messageFinSession`) ; un
+téléphone non mis à jour qui les reçoit affiche « erreur serveur » / « réponse inattendue »
+sans rien écrire, puis est coupé par le hook au renouvellement du jeton.
+
+**Application prod** (SQL Editor du projet prod, geste utilisateur) :
+`BEGIN;` + contenu entier de `0023_mobile_controle_licence.sql` + `COMMIT;`.
+
+**Contrôle après application (lecture seule)** — toutes les lignes doivent valoir `true` :
+
+```sql
+SELECT 'controle_site present, interne' AS verif,
+       to_regprocedure('public.fn_mobile_controle_site(jsonb, timestamptz)') IS NOT NULL
+       AND NOT has_function_privilege('anon','public.fn_mobile_controle_site(jsonb, timestamptz)','EXECUTE')
+       AND NOT has_function_privilege('authenticated','public.fn_mobile_controle_site(jsonb, timestamptz)','EXECUTE') AS ok
+UNION ALL
+SELECT 'operateur appelle le controle, interne',
+       pg_get_functiondef('public.fn_mobile_operateur()'::regprocedure) LIKE '%fn_mobile_controle_site%'
+       AND NOT has_function_privilege('authenticated','public.fn_mobile_operateur()','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_operateur()','EXECUTE')
+UNION ALL
+SELECT '3 fonctions : authenticated oui, anon non',
+       has_function_privilege('authenticated','public.fn_mobile_rechercher_cartes(text, date, text)','EXECUTE')
+       AND has_function_privilege('authenticated','public.fn_mobile_delivrer_carte(text, text, text, text, text, uuid)','EXECUTE')
+       AND has_function_privilege('authenticated','public.fn_mobile_mes_stats()','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_rechercher_cartes(text, date, text)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_delivrer_carte(text, text, text, text, text, uuid)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_mes_stats()','EXECUTE')
+UNION ALL
+SELECT 'regle A1 (dates fixes)',
+       public.fn_mobile_controle_site('{"is_active":1,"expiry_date":"2026-06-15T00:00:00+00:00"}', '2026-06-15 23:59:59+00') = 'OK'
+       AND public.fn_mobile_controle_site('{"is_active":1,"expiry_date":"2026-06-15T00:00:00+00:00"}', '2026-06-16 00:00:00+00') = 'LICENCE_EXPIREE';
+```
+
+Et, pour voir quels sites seraient refusés **maintenant** (à lire avant d'appliquer) :
+
+```sql
+SELECT s.id, s.nom, public.fn_mobile_controle_site(to_jsonb(s.*), now()) AS etat
+  FROM public.t_sites s ORDER BY s.id;   -- après 0023 seulement (la fonction doit exister)
+```
+
+**Retour arrière** (rouvre la faille) :
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+-- rejouer tel quel le bloc « CREATE OR REPLACE FUNCTION public.fn_mobile_operateur() ... $$; »
+-- de 0020_fonctions_mobile_verification.sql (lignes 222-263), puis :
+REVOKE ALL ON FUNCTION public.fn_mobile_operateur() FROM PUBLIC, anon, authenticated;
+DROP FUNCTION IF EXISTS public.fn_mobile_controle_site(JSONB, TIMESTAMPTZ);
+COMMIT;
+```
 
 ## 0007 : procédures manuelles (période transitoire)
 

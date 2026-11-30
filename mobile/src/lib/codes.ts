@@ -1,5 +1,6 @@
 // Textes affiches pour les reponses du serveur (tests/codes.test.ts).
-// Retrait : codes de fn_mobile_delivrer_carte (supabase/migrations/0020, lignes 51-65 et 106-108).
+// Retrait : codes de fn_mobile_delivrer_carte (supabase/migrations/0020, lignes 51-65 et 106-108)
+// et de fn_mobile_operateur (0023 : SITE_SUSPENDU, LICENCE_EXPIREE).
 // Connexion : reponses de supabase/functions/gis-login/index.ts (401 / 403 / 429 / 503).
 
 export type Variante = 'err' | 'warn' | 'info' | 'off' | 'ok';
@@ -10,7 +11,7 @@ export interface Message {
   variante: Variante;
 }
 
-/** Tous les codes que fn_mobile_delivrer_carte peut renvoyer (0020) + cas client. */
+/** Tous les codes que fn_mobile_delivrer_carte peut renvoyer (0020, 0023) + cas client. */
 export const CODES_RETRAIT = [
   'OK',
   'INTROUVABLE',
@@ -23,6 +24,8 @@ export const CODES_RETRAIT = [
   'RANGEMENT_REQUIS',
   'PARAMETRES_INVALIDES',
   'COMPTE_INACTIF',
+  'SITE_SUSPENDU',
+  'LICENCE_EXPIREE',
 ] as const;
 
 const RETRAIT: Record<string, Message> = {
@@ -35,6 +38,8 @@ const RETRAIT: Record<string, Message> = {
   RANGEMENT_REQUIS: { titre: 'Rangement d\'urgence obligatoire', texte: 'Cette carte n\'a pas de rangement. Revenez en arrière et saisissez-le.', variante: 'warn' },
   STATUT_INVALIDE: { titre: 'Carte non délivrable', texte: 'Son statut a changé. Relancez la recherche.', variante: 'err' },
   COMPTE_INACTIF: { titre: 'Compte désactivé', texte: 'Votre compte n\'est plus actif. Vous allez être déconnecté.', variante: 'err' },
+  SITE_SUSPENDU: { titre: 'Accès suspendu', texte: 'L\'accès de votre site a été suspendu. Vous allez être déconnecté.', variante: 'err' },
+  LICENCE_EXPIREE: { titre: 'Licence expirée', texte: 'La licence de votre site a expiré. Vous allez être déconnecté.', variante: 'err' },
   INTROUVABLE: { titre: 'Carte introuvable', texte: 'Cette carte n\'existe plus dans le cloud. Relancez la recherche.', variante: 'err' },
   PARAMETRES_INVALIDES: { titre: 'Informations incomplètes', texte: 'Vérifiez le nom et le téléphone du retirant (10 chiffres). Si la fiche n\'a pas de numéro enregistré, saisissez-en un.', variante: 'warn' },
   OCCUPEE: { titre: 'Carte en cours de traitement', texte: 'Un autre retrait de cette carte est en cours. Rien n\'a été enregistré. Patientez quelques secondes puis confirmez à nouveau.', variante: 'warn' },
@@ -49,6 +54,39 @@ const INCONNU: Message = {
 
 export function messageRetrait(code: string): Message {
   return RETRAIT[code] ?? INCONNU;
+}
+
+// ---------------------------------------------------------------------------
+// Fin de session imposee par le serveur
+
+/**
+ * Codes de fn_mobile_operateur (0020, 0023), renvoyes par les 3 fonctions du telephone
+ * (recherche, remise, vue d'ensemble) AVANT toute lecture ou ecriture de carte : le compte,
+ * le site ou la licence ne permettent plus de travailler. Message affiche sur l'ecran de
+ * connexion apres la deconnexion immediate (effacement des cartes et des compteurs).
+ * Textes site / licence repris de messageConnexion (memes refus que gis-login).
+ */
+const FIN_SESSION: Record<string, Message> = {
+  COMPTE_INACTIF: {
+    titre: 'Compte désactivé',
+    texte: 'Votre compte n\'est plus actif : vous avez été déconnecté. Contactez votre administrateur.',
+    variante: 'err',
+  },
+  SITE_SUSPENDU: {
+    titre: 'Accès suspendu',
+    texte: 'L\'accès de votre site a été suspendu : vous avez été déconnecté. Veuillez contacter le Super Administrateur.',
+    variante: 'err',
+  },
+  LICENCE_EXPIREE: {
+    titre: 'Licence expirée',
+    texte: 'La licence de votre site a expiré : vous avez été déconnecté. Veuillez contacter le super administrateur.',
+    variante: 'err',
+  },
+};
+
+/** Message de deconnexion si `code` impose la fin de session, sinon null. */
+export function messageFinSession(code: string): Message | null {
+  return Object.prototype.hasOwnProperty.call(FIN_SESSION, code) ? (FIN_SESSION[code] ?? null) : null;
 }
 
 /** Refus pour lesquels l'operateur peut revenir au formulaire / recapitulatif. */

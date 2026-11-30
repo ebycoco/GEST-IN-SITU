@@ -1,7 +1,7 @@
 // Ecran 5 (formulaire 5a/5b, recapitulatif 5c, envoi 5d) et ecran 6 (resultat 6a-6c).
 import type { Carte } from '../lib/cards';
 import { rangementUrgenceValide } from '../lib/cards';
-import { messageRetrait, refusCorrigeable, type Message } from '../lib/codes';
+import { messageFinSession, messageRetrait, refusCorrigeable, type Message } from '../lib/codes';
 import { formatDateTime, formatIsoDate, formatMaskedContact, formatPhoneFull, normalizeName } from '../lib/masks';
 import { Bandeau, ChampTelephone, Pied } from '../ui';
 
@@ -217,7 +217,7 @@ export function EcranRefus(props: {
   onDeconnexion: () => void;
 }) {
   const m = messageRetrait(props.code);
-  const compteInactif = props.code === 'COMPTE_INACTIF';
+  const compteInactif = messageFinSession(props.code) !== null; // COMPTE_INACTIF, SITE_SUSPENDU, LICENCE_EXPIREE
   return (
     <>
       <main className="corps">
