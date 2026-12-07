@@ -2,6 +2,10 @@
 
 Application web installable (PWA) réservée au rôle **OPERATEUR_VERIFICATION** : recherche d'une carte et enregistrement de son retrait, directement sur Supabase (fonctions `fn_mobile_rechercher_cartes` et `fn_mobile_delivrer_carte`). Connexion Internet obligatoire, aucune donnée de carte stockée sur le téléphone.
 
+## Profil consultation terrain
+
+Le rôle **AGENT_CONSULTATION_TERRAIN** (compte partagé par site, migration `0024`) ouvre un second parcours : localisation de cartes sur tous les sites, en lecture seule (`fn_mobile_localiser_carte`, `fn_mobile_fiche_consultation`). Aucun retrait, aucune statistique. Les résultats restent en mémoire et sont effacés au verrou et à la déconnexion.
+
 ## Lancement local
 
 Toutes les commandes se lancent **depuis `mobile/`** (jamais depuis la racine du dépôt) :

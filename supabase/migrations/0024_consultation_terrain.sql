@@ -1,0 +1,700 @@
+-- ============================================================
+-- 0024_consultation_terrain.sql
+-- GEST-IN-SITU : role AGENT_CONSULTATION_TERRAIN (telephone, lecture seule).
+-- Decisions validees par l'utilisateur (Q1-Q10, 2026-12-07) :
+--   Q1  nom du role : AGENT_CONSULTATION_TERRAIN ;
+--   Q2  un seul compte ACTIF par site (index unique partiel) ;
+--   Q3  centre_id NULL pour ce compte ;
+--   Q4  role EXCLUSIF (jamais combine a un autre role) ;
+--   Q5  plafond 20 resultats (+ "tronque"), 60 recherches / 10 minutes par
+--       compte (TROP_DE_RECHERCHES), journal dedie t_mobile_consultations
+--       (RLS sans politique : lisible par SQL / service_role seulement ; PAS
+--       t_logs, qui redescend sur les postes) ;
+--   Q6  (modifiee par l'utilisateur) telephone du retirant EN CLAIR ;
+--   Q7  terme recherche conserve ; purge manuelle a 90 jours (README) ;
+--   Q8  carte retiree = statut DELIVRE, DISTRIBUEE ou RETIRE (CHECK de
+--       t_cartes.statut, 0001:139 : 'EN STOCK','DELIVRE','DISTRIBUEE',
+--       'RETIRE','ANNULE','BROUILLON','DOUBLON') ;
+--   Q10 lecture / ecriture REST directe de t_users fermee a ce role.
+-- EXCEPTION VOLONTAIRE au cloisonnement par site (CLAUDE.md §3, validee par
+-- l'utilisateur) : la recherche couvre TOUS les sites, en lecture seule.
+--
+-- Contenu :
+--   1. CHECK(role) de t_users et t_user_roles elargies de 9 a 10 roles
+--      (DROP + ADD ... NOT VALID + VALIDATE, dans la meme transaction) ;
+--      le fichier s'arrete si l'une des deux ne porte pas exactement les 9
+--      roles de 0017:166-175 (ou deja les 10 : rejeu).
+--   2. fn_r16_roles_attribuables (0016) : + AGENT_CONSULTATION_TERRAIN pour
+--      'AS' (ADMINISTRATEUR_SITE) seulement. SUPER ADMIN : non filtre par 0016.
+--      ADMIN_CENTRE : non (et 0016 lui refuse deja un compte sans centre).
+--   3. Index unique partiel ux_t_users_consultation_site_actif
+--      (site_id) WHERE role = 'AGENT_CONSULTATION_TERRAIN' AND statut_actif = 1.
+--   4. Trigger d'exclusivite (t_users et t_user_roles, TOUTES sessions :
+--      anon des postes, authenticated, service_role, SQL Editor) :
+--        compte de role principal AGENT_CONSULTATION_TERRAIN : site_id non
+--        NULL, centre_id NULL, aucune ligne t_user_roles d'un autre role ;
+--        autre compte : aucune ligne t_user_roles AGENT_CONSULTATION_TERRAIN ;
+--        ligne t_user_roles AGENT_CONSULTATION_TERRAIN : role principal du
+--        compte = AGENT_CONSULTATION_TERRAIN, aucun autre role.
+--      Refus : SQLSTATE 23514 (check_violation). Consequence : un compte
+--      existant ne peut pas etre CONVERTI vers / depuis ce role par le cycle
+--      habituel du poste (t_users d'abord, roles ensuite) : creation seule
+--      (a reprendre cote poste par agent-3).
+--   5. Table journal t_mobile_consultations (RLS active, AUCUNE politique,
+--      aucun droit anon / authenticated).
+--   6. Politique RESTRICTIVE r24_t_users_consultation (Q10) : un jeton
+--      authenticated portant AGENT_CONSULTATION_TERRAIN ne lit ni n'ecrit
+--      aucune ligne de t_users. Ferme aussi le changement de son propre mot
+--      de passe par REST (0016, voie a « son propre profil », permettait
+--      password_hash) : l'UPDATE atteint 0 ligne. Sans effet sur gis-login
+--      (service_role, contourne la RLS), le hook (SECURITY DEFINER,
+--      proprietaire postgres) et les fonctions fn_mobile_* (SECURITY DEFINER).
+--   7. Aides internes (aucun droit anon / authenticated) :
+--        fn_mobile_consultant()                 identite + controles (copie de la
+--                                               structure de fn_mobile_operateur, 0023)
+--        fn_mobile_consult_tel(TEXT)            normalisation du telephone saisi
+--        fn_mobile_consult_projection(BIGINT, BIGINT)  objet JSON d'une carte
+--   8. Fonctions publiques (SECURITY DEFINER, search_path = '', EXECUTE
+--      authenticated seulement) :
+--        fn_mobile_localiser_carte(p_nom, p_prenoms, p_tel)   liste
+--        fn_mobile_fiche_consultation(p_sync_id)              fiche (journalisee)
+--   fn_mobile_operateur N'EST PAS modifiee : un jeton de consultation reste
+--   refuse (42501) par fn_mobile_rechercher_cartes, fn_mobile_delivrer_carte,
+--   fn_mobile_mes_stats (le role OPERATEUR_VERIFICATION y est exige).
+--
+-- TELEPHONE DU TITULAIRE (t_cartes.contact, meme colonne que le poste Windows,
+-- src/main/database/queries/cartes.queries.ts:1936) : comparaison sur les
+-- chiffres seuls ; indicatif retire s'il y a au moins 12 chiffres commencant
+-- par 225, ou au moins 14 commencant par 00225 (fn_mobile_tel_chiffres de
+-- 0020:201 n'est PAS reprise : elle retire 225 meme d'un ancien numero a 8
+-- chiffres commencant par 225). Saisie exigee : 8 a 10 chiffres apres
+-- normalisation (10 = numerotation actuelle ; 8 = anciens numeros encore
+-- presents dans les fiches) ; egalite STRICTE (pas d'inclusion : un fragment
+-- de numero ne permet pas d'enumerer les titulaires). Un contact contenant
+-- deux numeros (« 07.. / 05.. ») n'est pas trouve (limite connue).
+-- L'expression de comparaison cote carte est ecrite uniquement avec des
+-- fonctions natives IMMUABLES, a l'identique de l'index fonctionnel de 0025 :
+-- une fonction maison dans un index serait executee avec les droits de celui
+-- qui ecrit la carte (anon pour les postes) et ferait echouer leurs envois.
+--
+-- CONTACT DU TITULAIRE renvoye MASQUE (fn_mobile_masque, 8 etoiles + 2
+-- derniers chiffres) : suffit a l'agent pour confirmer la personne quand il
+-- cherche par nom (« finit par 44 ? ») sans faire du compte partage un
+-- annuaire telephonique de tous les assures de tous les sites. En recherche
+-- par telephone, l'agent connait deja le numero.
+--
+-- FICHE conservee alors que la liste n'est plus masquee : elle journalise
+-- l'OUVERTURE d'une carte precise (action FICHE + sync_id_carte), ce que la
+-- liste ne fait pas (une liste peut contenir 20 homonymes), et relit la carte
+-- a jour (retrait intervenu entre-temps). Memes donnees que la liste. Non
+-- soumise a la limite des 60 recherches (un sync_id ne se devine pas).
+--
+-- Codes : 42501 (erreur) si le jeton ne convient pas ; sinon {"code": ...} :
+--   OK, PARAMETRES_INVALIDES, TROP_DE_RECHERCHES (+ reessayer_apres_s),
+--   COMPTE_INACTIF, SITE_SUSPENDU, LICENCE_EXPIREE, INTROUVABLE (fiche).
+--   Ordre des refus : 42501 -> COMPTE_INACTIF -> 42501 (role retire en base)
+--   -> SITE_SUSPENDU / LICENCE_EXPIREE -> PARAMETRES_INVALIDES ->
+--   TROP_DE_RECHERCHES. Seuls les appels OK (y compris 0 resultat et fiche
+--   INTROUVABLE) sont journalises.
+--
+-- Aucune ecriture dans t_cartes ni t_logs.
+-- DEPEND DE 0011 (fn_jwt_*), 0013 (RLS t_users), 0016 (fn_r16_*), 0017
+-- (t_user_roles_role_check), 0020 (fn_mobile_masque), 0023
+-- (fn_mobile_controle_site) : le fichier s'arrete si l'une manque.
+-- ATTENTION : apres 0024, la garde de 0017 (9 roles exacts) refuse tout rejeu
+-- de 0017 ; ne jamais rejouer 0017 sur une base portant 0024.
+--
+-- Verrous : DROP / ADD CONSTRAINT prennent un ACCESS EXCLUSIVE COURT sur
+-- t_users et t_user_roles (petites tables) ; CREATE UNIQUE INDEX (non
+-- concurrent, t_users seulement) ; CREATE POLICY / TRIGGER : verrous courts.
+-- t_cartes N'EST PAS verrouillee. lock_timeout 3 s : sinon tout est annule.
+-- Idempotent : rejouable (contraintes deja a 10 roles laissees en place,
+-- IF NOT EXISTS, CREATE OR REPLACE, DROP POLICY IF EXISTS).
+-- Application : un seul bloc  BEGIN; <ce fichier> COMMIT;
+--
+-- Retour arriere (aucun compte AGENT_CONSULTATION_TERRAIN ne doit rester,
+-- sinon la contrainte a 9 roles echoue : les desactiver / supprimer d'abord) :
+--   BEGIN;
+--   SET LOCAL lock_timeout = '3s';
+--   DROP FUNCTION IF EXISTS public.fn_mobile_fiche_consultation(TEXT);
+--   DROP FUNCTION IF EXISTS public.fn_mobile_localiser_carte(TEXT, TEXT, TEXT);
+--   DROP FUNCTION IF EXISTS public.fn_mobile_consult_projection(BIGINT, BIGINT);
+--   DROP FUNCTION IF EXISTS public.fn_mobile_consult_tel(TEXT);
+--   DROP FUNCTION IF EXISTS public.fn_mobile_consultant();
+--   DROP POLICY IF EXISTS r24_t_users_consultation ON public.t_users;
+--   DROP TRIGGER IF EXISTS trg_t_users_x24_consultation ON public.t_users;
+--   DROP TRIGGER IF EXISTS trg_t_user_roles_x24_consultation ON public.t_user_roles;
+--   DROP FUNCTION IF EXISTS public.fn_t_users_consultation_exclusif();
+--   DROP FUNCTION IF EXISTS public.fn_t_user_roles_consultation_exclusif();
+--   DROP INDEX IF EXISTS public.ux_t_users_consultation_site_actif;
+--   -- fn_r16_roles_attribuables : rejouer le bloc de 0016 (lignes 261-275).
+--   ALTER TABLE public.t_users DROP CONSTRAINT t_users_role_check;
+--   ALTER TABLE public.t_users ADD CONSTRAINT t_users_role_check CHECK (role = ANY (ARRAY[
+--     'SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION',
+--     'OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE',
+--     'OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT']::text[]));
+--   (idem t_user_roles_role_check sur public.t_user_roles)
+--   -- t_mobile_consultations : a conserver (journal) ; DROP TABLE seulement
+--   -- sur decision explicite.
+--   COMMIT;
+--
+-- Application : dev ajadkziqaskadlzboeqo : appliquee le 2026-12-07
+-- (apply_migration, corps du fichier a partir de « SET LOCAL lock_timeout »),
+-- test 33/33 ; voir README, section « 0024 / 0025 ».
+-- Production itvyayakwgzvfqvdrgyv : NON appliquee. Doit l'etre AVANT toute
+-- version poste capable de creer ce compte.
+-- Test : supabase/tests/0024_consultation_terrain.test.sql
+-- Index (EXPLAIN) : 0025_index_consultation.sql (hors transaction).
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 0. Protection et prerequis
+-- ------------------------------------------------------------
+SET LOCAL lock_timeout = '3s';
+
+DO $garde$
+DECLARE
+  v_9   TEXT[] := ARRAY['ADMINISTRATEUR_SITE', 'ADMIN_CENTRE', 'OPERATEUR_APUREMENT',
+                        'OPERATEUR_INVENTAIRE', 'OPERATEUR_LOGISTIQUE', 'OPERATEUR_QUALITE',
+                        'OPERATEUR_SAISIE', 'OPERATEUR_VERIFICATION', 'SUPER ADMIN'];
+  v_10  TEXT[] := ARRAY['ADMINISTRATEUR_SITE', 'ADMIN_CENTRE', 'AGENT_CONSULTATION_TERRAIN',
+                        'OPERATEUR_APUREMENT', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_LOGISTIQUE',
+                        'OPERATEUR_QUALITE', 'OPERATEUR_SAISIE', 'OPERATEUR_VERIFICATION',
+                        'SUPER ADMIN'];
+  v_tab  TEXT;
+  v_con  TEXT;
+  v_def  TEXT;
+  v_vals TEXT[];
+  n      BIGINT;
+BEGIN
+  IF current_setting('lock_timeout') <> '3s' THEN
+    RAISE EXCEPTION '0024 : lock_timeout de protection inactif (fichier execute hors transaction). Executer en un seul bloc : BEGIN; <fichier> COMMIT;';
+  END IF;
+  IF to_regprocedure('public.fn_jwt_gis_claims()') IS NULL
+     OR to_regprocedure('public.fn_jwt_sync_id()') IS NULL
+     OR to_regprocedure('public.fn_jwt_site_id()') IS NULL
+     OR to_regprocedure('public.fn_jwt_roles()') IS NULL THEN
+    RAISE EXCEPTION '0024 : 0011 absente (fonctions fn_jwt_*) : appliquer 0011 d''abord.';
+  END IF;
+  IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.t_users'::regclass)
+     OR NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public'
+                     AND tablename = 't_users' AND policyname = 'r13_t_users_site') THEN
+    RAISE EXCEPTION '0024 : 0013 absente (RLS / r13_t_users_site sur t_users) : appliquer 0013 d''abord.';
+  END IF;
+  IF to_regprocedure('public.fn_r16_roles_attribuables(text)') IS NULL
+     OR to_regprocedure('public.fn_t_users_filtre_role()') IS NULL THEN
+    RAISE EXCEPTION '0024 : 0016 absente (fn_r16_*) : appliquer 0016 d''abord.';
+  END IF;
+  IF to_regprocedure('public.fn_mobile_masque(text)') IS NULL THEN
+    RAISE EXCEPTION '0024 : 0020 absente (fn_mobile_masque) : appliquer 0020 d''abord.';
+  END IF;
+  IF to_regprocedure('public.fn_mobile_controle_site(jsonb, timestamptz)') IS NULL THEN
+    RAISE EXCEPTION '0024 : 0023 absente (fn_mobile_controle_site) : appliquer 0023 d''abord.';
+  END IF;
+  IF to_regclass('public.t_sites') IS NULL OR to_regclass('public.t_centres') IS NULL THEN
+    RAISE EXCEPTION '0024 : tables t_sites / t_centres attendues.';
+  END IF;
+  IF (SELECT count(*) FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 't_cartes'
+         AND column_name IN ('sync_id','noms','prenoms','date_naissance','lieu_naissance','contact',
+                             'rangement','statut','statut_physique','date_delivrance',
+                             'agent_distributeur','centre_retrait','nom_retirant','num_retirant',
+                             'contact_retirant','relation_retirant','id_site','id_centre')) <> 18 THEN
+    RAISE EXCEPTION '0024 : colonnes de t_cartes attendues absentes (0001 / 0005).';
+  END IF;
+
+  -- Contraintes de role : exactement les 9 roles de 0017, ou deja les 10 (rejeu).
+  FOR v_tab, v_con IN VALUES ('t_users', 't_users_role_check'), ('t_user_roles', 't_user_roles_role_check') LOOP
+    SELECT pg_get_constraintdef(c.oid) INTO v_def
+      FROM pg_constraint c
+     WHERE c.conrelid = ('public.' || v_tab)::regclass AND c.conname = v_con;
+    IF v_def IS NULL THEN
+      RAISE EXCEPTION '0024 : contrainte % absente : arret, rien n''est change.', v_con;
+    END IF;
+    SELECT array_agg(m[1] ORDER BY m[1] COLLATE "C") INTO v_vals
+      FROM regexp_matches(v_def, '''([^'']*)''', 'g') AS m;
+    IF v_vals IS DISTINCT FROM v_9 AND v_vals IS DISTINCT FROM v_10 THEN
+      RAISE EXCEPTION '0024 : % ne porte ni les 9 roles attendus ni les 10 roles de 0024 : arret, rien n''est change.', v_con;
+    END IF;
+  END LOOP;
+
+  -- VALIDATE doit reussir : aucune ligne hors des 10 roles.
+  SELECT count(*) INTO n FROM public.t_users WHERE NOT (role = ANY (v_10));
+  IF n > 0 THEN
+    RAISE EXCEPTION '0024 : % compte(s) t_users avec un role hors liste : arret.', n;
+  END IF;
+  SELECT count(*) INTO n FROM public.t_user_roles WHERE NOT (role = ANY (v_10));
+  IF n > 0 THEN
+    RAISE EXCEPTION '0024 : % ligne(s) t_user_roles avec un role hors liste : arret.', n;
+  END IF;
+
+  -- Index unique (Q2) : aucun doublon actif par site.
+  SELECT count(*) INTO n FROM (
+    SELECT site_id FROM public.t_users
+     WHERE role = 'AGENT_CONSULTATION_TERRAIN' AND statut_actif = 1
+     GROUP BY site_id HAVING count(*) > 1) d;
+  IF n > 0 THEN
+    RAISE EXCEPTION '0024 : % site(s) avec plusieurs comptes AGENT_CONSULTATION_TERRAIN actifs : arret.', n;
+  END IF;
+END;
+$garde$;
+
+-- ------------------------------------------------------------
+-- 1. CHECK(role) a 10 roles (t_users, t_user_roles)
+-- ------------------------------------------------------------
+DO $contraintes$
+DECLARE
+  v_tab  TEXT;
+  v_con  TEXT;
+  v_def  TEXT;
+BEGIN
+  FOR v_tab, v_con IN VALUES ('t_users', 't_users_role_check'), ('t_user_roles', 't_user_roles_role_check') LOOP
+    SELECT pg_get_constraintdef(c.oid) INTO v_def
+      FROM pg_constraint c
+     WHERE c.conrelid = ('public.' || v_tab)::regclass AND c.conname = v_con;
+    IF strpos(v_def, '''AGENT_CONSULTATION_TERRAIN''') = 0 THEN
+      EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', v_tab, v_con);
+      EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (role = ANY (ARRAY['
+                     '''SUPER ADMIN'', ''ADMINISTRATEUR_SITE'', ''ADMIN_CENTRE'', ''OPERATEUR_VERIFICATION'', '
+                     '''OPERATEUR_QUALITE'', ''OPERATEUR_SAISIE'', ''OPERATEUR_LOGISTIQUE'', '
+                     '''OPERATEUR_INVENTAIRE'', ''OPERATEUR_APUREMENT'', ''AGENT_CONSULTATION_TERRAIN'']::text[])) NOT VALID',
+                     v_tab, v_con);
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint c
+                WHERE c.conrelid = ('public.' || v_tab)::regclass AND c.conname = v_con AND NOT c.convalidated) THEN
+      EXECUTE format('ALTER TABLE public.%I VALIDATE CONSTRAINT %I', v_tab, v_con);
+    END IF;
+  END LOOP;
+END;
+$contraintes$;
+
+-- ------------------------------------------------------------
+-- 2. Roles attribuables (0016) : + AGENT_CONSULTATION_TERRAIN pour AS
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_r16_roles_attribuables(p_niveau TEXT)
+RETURNS TEXT[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE p_niveau
+    WHEN 'AS' THEN ARRAY['ADMIN_CENTRE', 'OPERATEUR_VERIFICATION', 'OPERATEUR_SAISIE',
+                         'OPERATEUR_LOGISTIQUE', 'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE',
+                         'OPERATEUR_APUREMENT', 'AGENT_CONSULTATION_TERRAIN']::TEXT[]
+    WHEN 'AC' THEN ARRAY['OPERATEUR_VERIFICATION', 'OPERATEUR_SAISIE',
+                         'OPERATEUR_LOGISTIQUE', 'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE',
+                         'OPERATEUR_APUREMENT']::TEXT[]
+    ELSE ARRAY[]::TEXT[]
+  END
+$$;
+REVOKE ALL ON FUNCTION public.fn_r16_roles_attribuables(TEXT) FROM PUBLIC, anon, authenticated;
+
+-- ------------------------------------------------------------
+-- 3. Un seul compte ACTIF par site (Q2)
+-- ------------------------------------------------------------
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_users_consultation_site_actif
+  ON public.t_users (site_id)
+  WHERE role = 'AGENT_CONSULTATION_TERRAIN' AND statut_actif = 1;
+
+-- ------------------------------------------------------------
+-- 4. Exclusivite du role (Q3, Q4), toutes sessions
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_t_users_consultation_exclusif()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.role = 'AGENT_CONSULTATION_TERRAIN' THEN
+    IF NEW.site_id IS NULL THEN
+      RAISE EXCEPTION '0024 : compte AGENT_CONSULTATION_TERRAIN sans site' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.centre_id IS NOT NULL THEN
+      RAISE EXCEPTION '0024 : compte AGENT_CONSULTATION_TERRAIN avec un centre (centre_id doit etre NULL)' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.sync_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public.t_user_roles r
+                    WHERE r.user_sync_id = NEW.sync_id AND r.role <> 'AGENT_CONSULTATION_TERRAIN') THEN
+      RAISE EXCEPTION '0024 : role AGENT_CONSULTATION_TERRAIN exclusif (autre role deja detenu)' USING ERRCODE = '23514';
+    END IF;
+  ELSIF NEW.sync_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM public.t_user_roles r
+                     WHERE r.user_sync_id = NEW.sync_id AND r.role = 'AGENT_CONSULTATION_TERRAIN') THEN
+    RAISE EXCEPTION '0024 : role AGENT_CONSULTATION_TERRAIN exclusif (ne peut pas devenir role secondaire)' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_t_user_roles_consultation_exclusif()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_prim TEXT;
+BEGIN
+  SELECT u.role INTO v_prim FROM public.t_users u WHERE u.sync_id = NEW.user_sync_id;
+  IF NEW.role = 'AGENT_CONSULTATION_TERRAIN' THEN
+    IF v_prim IS DISTINCT FROM 'AGENT_CONSULTATION_TERRAIN' THEN
+      RAISE EXCEPTION '0024 : role AGENT_CONSULTATION_TERRAIN exclusif (role principal different)' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.t_user_roles r
+                WHERE r.user_sync_id = NEW.user_sync_id AND r.role <> 'AGENT_CONSULTATION_TERRAIN'
+                  AND r.id IS DISTINCT FROM NEW.id) THEN
+      RAISE EXCEPTION '0024 : role AGENT_CONSULTATION_TERRAIN exclusif (autre role deja detenu)' USING ERRCODE = '23514';
+    END IF;
+  ELSE
+    IF v_prim = 'AGENT_CONSULTATION_TERRAIN'
+       OR EXISTS (SELECT 1 FROM public.t_user_roles r
+                   WHERE r.user_sync_id = NEW.user_sync_id AND r.role = 'AGENT_CONSULTATION_TERRAIN'
+                     AND r.id IS DISTINCT FROM NEW.id) THEN
+      RAISE EXCEPTION '0024 : role AGENT_CONSULTATION_TERRAIN exclusif (aucun autre role possible)' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_t_users_consultation_exclusif()      FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_t_user_roles_consultation_exclusif() FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE TRIGGER trg_t_users_x24_consultation
+  BEFORE INSERT OR UPDATE ON public.t_users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_t_users_consultation_exclusif();
+
+CREATE OR REPLACE TRIGGER trg_t_user_roles_x24_consultation
+  BEFORE INSERT OR UPDATE ON public.t_user_roles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_t_user_roles_consultation_exclusif();
+
+-- ------------------------------------------------------------
+-- 5. Journal dedie (Q5, Q7)
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.t_mobile_consultations (
+  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_sync_id  TEXT        NOT NULL,
+  login         TEXT,
+  site_id       BIGINT,
+  action        TEXT        NOT NULL CHECK (action IN ('RECHERCHE', 'FICHE')),
+  mode          TEXT        CHECK (mode IN ('NOM', 'TELEPHONE')),
+  terme         TEXT,
+  sync_id_carte TEXT,
+  nb_resultats  INTEGER,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t_mobile_consultations_user_date
+  ON public.t_mobile_consultations (user_sync_id, created_at);
+ALTER TABLE public.t_mobile_consultations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.t_mobile_consultations FROM PUBLIC, anon, authenticated;
+
+-- ------------------------------------------------------------
+-- 6. Q10 : t_users fermee a ce role (lecture et ecriture REST)
+-- ------------------------------------------------------------
+DROP POLICY IF EXISTS r24_t_users_consultation ON public.t_users;
+CREATE POLICY r24_t_users_consultation ON public.t_users
+  AS RESTRICTIVE FOR ALL TO authenticated
+  USING      (NOT ((SELECT public.fn_jwt_roles()) @> ARRAY['AGENT_CONSULTATION_TERRAIN']::text[]))
+  WITH CHECK (NOT ((SELECT public.fn_jwt_roles()) @> ARRAY['AGENT_CONSULTATION_TERRAIN']::text[]));
+
+-- ------------------------------------------------------------
+-- 7. Aides internes
+-- ------------------------------------------------------------
+-- Compte de consultation appelant : 42501 si le jeton ne convient pas ; sinon
+-- {"code": "OK" | "COMPTE_INACTIF" | "SITE_SUSPENDU" | "LICENCE_EXPIREE",
+--  sync_id, login, site_id} (les 3 dernieres cles avec OK seulement).
+CREATE OR REPLACE FUNCTION public.fn_mobile_consultant()
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_sync   TEXT;
+  v_site   BIGINT;
+  v_roles  TEXT[];
+  v_user   RECORD;
+  v_sj     JSONB;
+  v_etat   TEXT;
+BEGIN
+  IF public.fn_jwt_gis_claims() IS NULL THEN
+    RAISE EXCEPTION 'GIS mobile : session invalide' USING ERRCODE = '42501';
+  END IF;
+  v_sync  := NULLIF(btrim(COALESCE(public.fn_jwt_sync_id(), '')), '');
+  v_site  := public.fn_jwt_site_id();
+  v_roles := public.fn_jwt_roles();
+  -- Role exclusif : le jeton ne doit porter QUE ce role.
+  IF v_sync IS NULL OR v_site IS NULL
+     OR NOT ('AGENT_CONSULTATION_TERRAIN' = ANY (v_roles))
+     OR EXISTS (SELECT 1 FROM unnest(v_roles) AS x(r) WHERE x.r IS DISTINCT FROM 'AGENT_CONSULTATION_TERRAIN') THEN
+    RAISE EXCEPTION 'GIS mobile : role non autorise' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT u.login, u.statut_actif, u.site_id, u.role INTO v_user
+    FROM public.t_users u WHERE u.sync_id = v_sync;
+  IF NOT FOUND OR COALESCE(v_user.statut_actif, 0) <> 1
+     OR v_user.site_id IS DISTINCT FROM v_site THEN
+    RETURN jsonb_build_object('code', 'COMPTE_INACTIF');
+  END IF;
+  IF v_user.role IS DISTINCT FROM 'AGENT_CONSULTATION_TERRAIN' THEN
+    RAISE EXCEPTION 'GIS mobile : role non autorise' USING ERRCODE = '42501';
+  END IF;
+
+  -- Site actif et licence valide (0023 ; jamais SUPER ADMIN : role exclusif).
+  SELECT to_jsonb(s.*) INTO v_sj FROM public.t_sites s WHERE s.id = v_site;
+  v_etat := public.fn_mobile_controle_site(v_sj, now());
+  IF v_etat IS DISTINCT FROM 'OK' THEN
+    RETURN jsonb_build_object('code', COALESCE(v_etat, 'SITE_SUSPENDU'));
+  END IF;
+
+  RETURN jsonb_build_object('code', 'OK', 'sync_id', v_sync, 'login', v_user.login, 'site_id', v_site);
+END;
+$$;
+
+-- Telephone SAISI -> chiffres normalises (indicatif 225 / 00225 retire
+-- seulement s'il reste un numero complet). Meme regle que l'expression
+-- ecrite cote carte dans fn_mobile_localiser_carte et l'index de 0025.
+CREATE OR REPLACE FUNCTION public.fn_mobile_consult_tel(p TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+SET search_path = ''
+AS $$
+  SELECT CASE
+           WHEN left(d, 5) = '00225' AND length(d) >= 14 THEN substr(d, 6)
+           WHEN left(d, 3) = '225'   AND length(d) >= 12 THEN substr(d, 4)
+           ELSE d
+         END
+    FROM (SELECT regexp_replace(COALESCE(p, ''), '[^0-9]', '', 'g') AS d) x
+$$;
+
+-- Objet JSON d'une carte (liste ET fiche). p_site = site de l'agent.
+-- Jamais : num_secu, mot de passe, colonnes doublon / absence.
+CREATE OR REPLACE FUNCTION public.fn_mobile_consult_projection(p_id_carte BIGINT, p_site BIGINT)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT jsonb_build_object(
+           'sync_id',                   c.sync_id,
+           'noms',                      c.noms,
+           'prenoms',                   c.prenoms,
+           'date_naissance',            c.date_naissance,
+           'lieu_naissance',            c.lieu_naissance,
+           'contact_masque',            public.fn_mobile_masque(c.contact),
+           'site_nom',                  s.nom,
+           'centre_nom',                ce.nom,
+           'site_est_celui_de_l_agent', (c.id_site IS NOT DISTINCT FROM p_site),
+           'rangement',                 c.rangement,
+           'non_classee',               (c.rangement IS NULL OR btrim(c.rangement) = ''
+                                         OR upper(btrim(c.rangement)) = 'NON CLASSE'),
+           'statut',                    c.statut,
+           'statut_physique',           c.statut_physique,
+           'delivree',                  COALESCE(c.statut IN ('DELIVRE', 'DISTRIBUEE', 'RETIRE'), false))
+      || CASE WHEN COALESCE(c.statut IN ('DELIVRE', 'DISTRIBUEE', 'RETIRE'), false)
+              THEN jsonb_build_object(
+                     'date_delivrance',    c.date_delivrance,
+                     'centre_retrait',     c.centre_retrait,
+                     'nom_retirant',       c.nom_retirant,
+                     'tel_retirant',       COALESCE(NULLIF(btrim(c.num_retirant), ''), c.contact_retirant),
+                     'relation_retirant',  c.relation_retirant,
+                     'agent_distributeur', c.agent_distributeur)
+              ELSE '{}'::jsonb
+         END
+    FROM public.t_cartes c
+    LEFT JOIN public.t_sites   s  ON s.id  = c.id_site
+    LEFT JOIN public.t_centres ce ON ce.id = c.id_centre
+   WHERE c.id_carte = p_id_carte
+$$;
+
+-- ------------------------------------------------------------
+-- 8. Fonctions publiques
+-- ------------------------------------------------------------
+-- Liste. Un seul mode par appel :
+--   NOM       : p_nom (>= 2 caracteres) ET p_prenoms (>= 2), p_tel vide ;
+--               nom = egalite (majuscules), prenoms = inclusion (majuscules) ;
+--               sans resultat : essai inverse (nom = p_prenoms, prenoms
+--               contenant p_nom), signale par "inversion": true.
+--   TELEPHONE : p_tel seul (8 a 10 chiffres apres normalisation), egalite
+--               avec les chiffres de t_cartes.contact.
+-- TOUS les sites ; 20 lignes au plus ("tronque": true au-dela), site de
+-- l'agent d'abord, puis nom, prenoms.
+CREATE OR REPLACE FUNCTION public.fn_mobile_localiser_carte(
+  p_nom     TEXT DEFAULT NULL,
+  p_prenoms TEXT DEFAULT NULL,
+  p_tel     TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  c_max      CONSTANT INT := 20;
+  c_quota    CONSTANT INT := 60;
+  c_fenetre  CONSTANT INTERVAL := INTERVAL '10 minutes';
+  v_ctx      JSONB;
+  v_sync     TEXT;
+  v_site     BIGINT;
+  v_nom      TEXT;
+  v_pre      TEXT;
+  v_tel_brut TEXT;
+  v_tel      TEXT;
+  v_mode     TEXT;
+  v_k1       TEXT;
+  v_k2       TEXT;
+  v_inv      BOOLEAN := false;
+  v_ids      BIGINT[] := ARRAY[]::BIGINT[];
+  v_n        INT;
+  v_nb_rech  INT;
+  v_plus_anc TIMESTAMPTZ;
+  v_rows     JSONB;
+BEGIN
+  v_ctx := public.fn_mobile_consultant();
+  IF v_ctx ->> 'code' <> 'OK' THEN
+    RETURN v_ctx;
+  END IF;
+  v_sync := v_ctx ->> 'sync_id';
+  v_site := (v_ctx ->> 'site_id')::bigint;
+
+  -- ---------- Parametres ----------
+  v_nom      := upper(regexp_replace(btrim(COALESCE(p_nom, '')), '\s+', ' ', 'g'));
+  v_pre      := upper(regexp_replace(btrim(COALESCE(p_prenoms, '')), '\s+', ' ', 'g'));
+  v_tel_brut := btrim(COALESCE(p_tel, ''));
+  IF length(v_nom) > 100 OR length(v_pre) > 150 OR length(v_tel_brut) > 40 THEN
+    RETURN jsonb_build_object('code', 'PARAMETRES_INVALIDES');
+  END IF;
+  IF v_tel_brut <> '' THEN
+    v_tel := public.fn_mobile_consult_tel(v_tel_brut);
+    IF v_nom <> '' OR v_pre <> '' OR length(v_tel) NOT BETWEEN 8 AND 10 THEN
+      RETURN jsonb_build_object('code', 'PARAMETRES_INVALIDES');
+    END IF;
+    v_mode := 'TELEPHONE';
+  ELSIF length(v_nom) >= 2 AND length(v_pre) >= 2 THEN
+    v_mode := 'NOM';
+  ELSE
+    RETURN jsonb_build_object('code', 'PARAMETRES_INVALIDES');
+  END IF;
+
+  -- ---------- Limite : 60 recherches / 10 minutes par compte ----------
+  -- Verrou consultatif par compte (fin de transaction) : deux appels
+  -- simultanes du meme compte ne depassent pas la limite ensemble.
+  PERFORM pg_advisory_xact_lock(hashtextextended('gis0024:' || v_sync, 0));
+  SELECT count(*)::int, min(j.created_at) INTO v_nb_rech, v_plus_anc
+    FROM public.t_mobile_consultations j
+   WHERE j.user_sync_id = v_sync AND j.action = 'RECHERCHE'
+     AND j.created_at > now() - c_fenetre;
+  IF v_nb_rech >= c_quota THEN
+    RETURN jsonb_build_object('code', 'TROP_DE_RECHERCHES',
+                              'reessayer_apres_s',
+                              GREATEST(1, ceil(extract(epoch FROM (v_plus_anc + c_fenetre - now())))::int));
+  END IF;
+
+  -- ---------- Candidats (c_max + 1 pour savoir si la liste est tronquee) ----------
+  IF v_mode = 'NOM' THEN
+    FOR i IN 1..2 LOOP
+      EXIT WHEN i = 2 AND v_nom = v_pre;
+      IF i = 1 THEN v_k1 := v_nom; v_k2 := v_pre; ELSE v_k1 := v_pre; v_k2 := v_nom; END IF;
+      v_ids := ARRAY(
+        SELECT c.id_carte
+          FROM public.t_cartes c
+         WHERE upper(c.noms) = v_k1
+           AND strpos(upper(COALESCE(c.prenoms, '')), v_k2) > 0
+         ORDER BY (c.id_site IS NOT DISTINCT FROM v_site) DESC, c.noms, c.prenoms, c.id_carte
+         LIMIT c_max + 1);
+      v_inv := (i = 2);
+      EXIT WHEN cardinality(v_ids) > 0;
+    END LOOP;
+  ELSE
+    -- Expression IDENTIQUE a l'index idx_cartes_contact_chiffres (0025).
+    v_ids := ARRAY(
+      SELECT c.id_carte
+        FROM public.t_cartes c
+       WHERE c.contact IS NOT NULL AND c.contact <> ''
+         AND (CASE
+                WHEN left(regexp_replace(c.contact, '[^0-9]', '', 'g'), 5) = '00225'
+                     AND length(regexp_replace(c.contact, '[^0-9]', '', 'g')) >= 14
+                  THEN substr(regexp_replace(c.contact, '[^0-9]', '', 'g'), 6)
+                WHEN left(regexp_replace(c.contact, '[^0-9]', '', 'g'), 3) = '225'
+                     AND length(regexp_replace(c.contact, '[^0-9]', '', 'g')) >= 12
+                  THEN substr(regexp_replace(c.contact, '[^0-9]', '', 'g'), 4)
+                ELSE regexp_replace(c.contact, '[^0-9]', '', 'g')
+              END) = v_tel
+       ORDER BY (c.id_site IS NOT DISTINCT FROM v_site) DESC, c.noms, c.prenoms, c.id_carte
+       LIMIT c_max + 1);
+  END IF;
+  v_n := COALESCE(cardinality(v_ids), 0);
+  IF v_n = 0 THEN
+    v_inv := false;
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(public.fn_mobile_consult_projection(u.id, v_site) ORDER BY u.ord), '[]'::jsonb)
+    INTO v_rows
+    FROM unnest(v_ids[1:c_max]) WITH ORDINALITY AS u(id, ord);
+
+  INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats)
+  VALUES (v_sync, v_ctx ->> 'login', v_site, 'RECHERCHE', v_mode,
+          CASE WHEN v_mode = 'NOM' THEN v_nom || ' | ' || v_pre ELSE v_tel END,
+          LEAST(v_n, c_max));
+
+  RETURN jsonb_build_object('code', 'OK', 'mode', v_mode, 'inversion', v_inv,
+                            'tronque', v_n > c_max, 'nb_resultats', LEAST(v_n, c_max),
+                            'resultats', v_rows);
+END;
+$$;
+
+-- Fiche d'une carte (sync_id renvoye par la liste) : memes donnees, relues,
+-- ouverture journalisee (action FICHE).
+CREATE OR REPLACE FUNCTION public.fn_mobile_fiche_consultation(p_sync_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_ctx  JSONB;
+  v_sync TEXT;
+  v_site BIGINT;
+  v_id   BIGINT;
+BEGIN
+  v_ctx := public.fn_mobile_consultant();
+  IF v_ctx ->> 'code' <> 'OK' THEN
+    RETURN v_ctx;
+  END IF;
+  v_sync := v_ctx ->> 'sync_id';
+  v_site := (v_ctx ->> 'site_id')::bigint;
+
+  IF p_sync_id IS NULL OR length(btrim(p_sync_id)) NOT BETWEEN 1 AND 64 THEN
+    RETURN jsonb_build_object('code', 'PARAMETRES_INVALIDES');
+  END IF;
+
+  SELECT c.id_carte INTO v_id FROM public.t_cartes c WHERE c.sync_id = btrim(p_sync_id);
+
+  INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, sync_id_carte, nb_resultats)
+  VALUES (v_sync, v_ctx ->> 'login', v_site, 'FICHE', NULL, NULL, btrim(p_sync_id),
+          CASE WHEN v_id IS NULL THEN 0 ELSE 1 END);
+
+  IF v_id IS NULL THEN
+    RETURN jsonb_build_object('code', 'INTROUVABLE');
+  END IF;
+  RETURN jsonb_build_object('code', 'OK', 'carte', public.fn_mobile_consult_projection(v_id, v_site));
+END;
+$$;
+
+-- ------------------------------------------------------------
+-- 9. Droits
+-- ------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.fn_mobile_consultant()                        FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_mobile_consult_tel(TEXT)                   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_mobile_consult_projection(BIGINT, BIGINT)  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_mobile_localiser_carte(TEXT, TEXT, TEXT)   FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_mobile_fiche_consultation(TEXT)            FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fn_mobile_localiser_carte(TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_mobile_fiche_consultation(TEXT)          TO authenticated;

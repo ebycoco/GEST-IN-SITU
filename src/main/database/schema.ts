@@ -6,7 +6,7 @@ import { hashPassword, verifyPassword } from '../auth/local-auth';
 import { mapCardPayload } from '../sync/payload-mapper';
 import { RecoveryRequiredError, RecoveryInfo, readRecoveryMarker, writeRecoveryMarker, snapshotDatabase, validateDatabase, countCriticalRows, planFtsRepair, repairFtsDrift } from './recovery';
 
-export const SCHEMA_VERSION = 73;
+export const SCHEMA_VERSION = 74;
 
 export function runMigrations(db: Database.Database): void {
   const dbPath = (db as any).name as string;
@@ -516,6 +516,11 @@ function runMigrationSequence(db: Database.Database, currentVersion: number): vo
       log.info('Running migration v73: Adding index idx_cartes_stats_dp_centre (stats:get filtré par centre — doublons probables/stricts/dates vides)');
       migrateV73(db);
     }
+
+    if (currentVersion < 74) {
+      log.info('Running migration v74: Adding role AGENT_CONSULTATION_TERRAIN to CHECK(role) of t_users and t_user_roles (rebuild create/copy/drop/rename)');
+      migrateV74(db);
+    }
   } catch (seqError: any) {
     throw seqError;
   }
@@ -771,7 +776,7 @@ function migrateV1(db: Database.Database): void {
       id_user INTEGER PRIMARY KEY AUTOINCREMENT,
       login TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT')),
+      role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT','AGENT_CONSULTATION_TERRAIN')),
       nom_user TEXT,
       prenom_user TEXT,
       email TEXT,
@@ -797,7 +802,7 @@ function migrateV1(db: Database.Database): void {
     -- =====================================================
     CREATE TABLE IF NOT EXISTS t_user_roles (
       id_user INTEGER NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT')),
+      role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT','AGENT_CONSULTATION_TERRAIN')),
       PRIMARY KEY (id_user, role),
       FOREIGN KEY (id_user) REFERENCES t_users(id_user) ON DELETE CASCADE
     );
@@ -2204,7 +2209,7 @@ function migrateV27_safetyNet(db: Database.Database): void {
     db.exec(`
       CREATE TABLE IF NOT EXISTS t_user_roles (
         id_user INTEGER NOT NULL,
-        role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT')),
+        role TEXT NOT NULL CHECK(role IN ('SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT','AGENT_CONSULTATION_TERRAIN')),
         PRIMARY KEY (id_user, role),
         FOREIGN KEY (id_user) REFERENCES t_users(id_user) ON DELETE CASCADE
       );
@@ -3781,6 +3786,23 @@ export function migrateV66_structuralIntegrityNet(db: Database.Database): void {
     log.error('[MIGRATION V66] Échec de la vérification/réparation CHECK(role) de t_users (non bloquant, prochaine tentative au démarrage suivant) :', e.message);
   }
 
+  // 1 bis) CHECK(role) de t_users ET t_user_roles doivent contenir AGENT_CONSULTATION_TERRAIN (V74).
+  // Après le point 1 : un rejeu de V64 (liste à 9 rôles) est suivi ici de V74 au même démarrage.
+  try {
+    const sqlOf = (name: string) => (db.prepare(
+      "SELECT sql FROM sqlite_master WHERE type='table' AND name=?"
+    ).get(name) as { sql: string } | undefined)?.sql;
+    const usersSql = sqlOf('t_users');
+    const rolesSql = sqlOf('t_user_roles');
+    if ((usersSql && !usersSql.includes("'AGENT_CONSULTATION_TERRAIN'"))
+        || (rolesSql && !rolesSql.includes("'AGENT_CONSULTATION_TERRAIN'"))) {
+      log.warn('[MIGRATION V66] CHECK(role) de t_users / t_user_roles sans AGENT_CONSULTATION_TERRAIN — rejeu de migrateV74.');
+      migrateV74(db);
+    }
+  } catch (e: any) {
+    log.error('[MIGRATION V66] Échec de la vérification/réparation CHECK(role) V74 (non bloquant, prochaine tentative au démarrage suivant) :', e.message);
+  }
+
   // 2) CHECK(statut) de t_cartes doit contenir DOUBLON (V60).
   try {
     const cartesRow = db.prepare(
@@ -4070,6 +4092,190 @@ export function migrateV73(db: Database.Database): void {
     log.info('[MIGRATION V73] Index idx_cartes_stats_dp_centre prêt.');
   } catch (e: any) {
     log.error('[MIGRATION V73] Échec de création de l\'index (non bloquant, retenté au prochain démarrage par le filet V66) :', e.message);
+  }
+}
+
+// =====================================================
+// MIGRATION V74 — Ajout du rôle AGENT_CONSULTATION_TERRAIN aux contraintes CHECK(role) de
+// t_users et t_user_roles (compte de consultation terrain, un par site, utilisé sur le téléphone ;
+// pendant cloud : supabase/migrations/0024_consultation_terrain.sql). Sans cet élargissement, un
+// poste ne peut ni créer ce compte ni le recevoir du cloud (CHECK constraint failed).
+//
+// Même garde-fous que migrateV64 : sauvegarde physique avant modification, transaction EXCLUSIVE,
+// neutralisation des orphelins (site/centre/poste disparus → NULL, tracée), capture puis
+// restauration de tous les index et triggers, comptages avant/après, PRAGMA integrity_check et
+// foreign_key_check avant COMMIT, ROLLBACK et erreur remontée en cas d'échec (RECOVERY_REQUIRED).
+//
+// UNE différence volontaire avec V64 : procédure create/copy/drop/rename (nouvelle table
+// t_users_v74_new, copie, DROP de l'ancienne, RENAME de la nouvelle) au lieu de
+// « RENAME de l'ancienne puis CREATE ». Le RENAME de t_users en t_users_backup_v63 (V64) avait fait
+// réécrire par SQLite ≥ 3.26 les clauses REFERENCES de t_logs et t_user_roles vers la table de
+// sauvegarde supprimée ensuite (panne réparée par V72). Ici seul le nom temporaire est renommé :
+// aucune autre table ne le référence, les FK de t_logs / t_user_roles restent textuellement
+// « t_users » (procédure déjà utilisée par tests/v72-tlogs-fk-repair.test.ts).
+// La séquence AUTOINCREMENT de t_users est conservée (aucune réattribution d'id_user déjà utilisé,
+// t_logs.id_user les référence).
+// Idempotente : sortie immédiate si les deux tables portent déjà le rôle.
+// =====================================================
+const V74_ROLE = 'AGENT_CONSULTATION_TERRAIN';
+const V74_ROLE_LIST = "'SUPER ADMIN','ADMINISTRATEUR_SITE','ADMIN_CENTRE','OPERATEUR_VERIFICATION','OPERATEUR_QUALITE','OPERATEUR_SAISIE','OPERATEUR_LOGISTIQUE','OPERATEUR_INVENTAIRE','OPERATEUR_APUREMENT','AGENT_CONSULTATION_TERRAIN'";
+
+export function migrateV74(db: Database.Database): void {
+  try {
+    log.info('[MIGRATION V74] Démarrage V74 - Élargissement CHECK(role) de t_users et t_user_roles pour AGENT_CONSULTATION_TERRAIN...');
+
+    const tableSql = (name: string): string | undefined =>
+      (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name) as { sql: string } | undefined)?.sql;
+
+    const usersSqlInitial = tableSql('t_users');
+    if (!usersSqlInitial) {
+      throw new Error('[MIGRATION V74] Table t_users introuvable dans sqlite_master.');
+    }
+    const rolesSqlInitial = tableSql('t_user_roles');
+    const targets = [
+      { name: 't_users', sql: usersSqlInitial },
+      ...(rolesSqlInitial ? [{ name: 't_user_roles', sql: rolesSqlInitial }] : [])
+    ].filter(t => !t.sql.includes(`'${V74_ROLE}'`));
+
+    // GARDE D'IDEMPOTENCE
+    if (targets.length === 0) {
+      log.info('[MIGRATION V74] CHECK(role) de t_users et t_user_roles contient déjà AGENT_CONSULTATION_TERRAIN — sortie anticipée.');
+      return;
+    }
+
+    // ÉTAPE 1 : BACKUP PHYSIQUE
+    const { join, dirname } = require('path');
+    const { mkdirSync, statSync } = require('fs');
+    const dbPath = (db as any).name as string;
+    if (dbPath !== ':memory:') {
+      const backupDir = join(dirname(dbPath), 'backups_migrations');
+      try {
+        mkdirSync(backupDir, { recursive: true });
+      } catch (e) {}
+      const backupPath = join(backupDir, `backup_pre_v74_${new Date().getTime()}.sqlite`);
+      snapshotDatabase(db, backupPath);
+      log.info(`[MIGRATION V74] Backup physique pré-reconstruction créé : ${backupPath} (${(statSync(backupPath).size / 1024 / 1024).toFixed(2)} MB)`);
+    }
+
+    const countOf = (name: string) => (db.prepare(`SELECT COUNT(*) AS c FROM ${quoteIdent(name)}`).get() as { c: number }).c;
+
+    const fkState = db.pragma('foreign_keys', { simple: true }) as number;
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.exec('BEGIN EXCLUSIVE TRANSACTION');
+      try {
+        // ── Neutralisation des orphelins de t_users (identique à V64) ────
+        if (targets.some(t => t.name === 't_users')) {
+          for (const [col, parent] of [['site_id', 't_sites'], ['centre_id', 't_centres'], ['poste_id', 't_postes']] as const) {
+            const hasParent = !!tableSql(parent);
+            const hasCol = (db.pragma('table_info(t_users)') as { name: string }[]).some(c => c.name === col);
+            if (!hasParent || !hasCol) continue;
+            const orphans = db.prepare(
+              `SELECT id_user, login, ${col} AS v FROM t_users WHERE ${col} IS NOT NULL AND ${col} NOT IN (SELECT id FROM ${parent})`
+            ).all() as { id_user: number; login: string; v: number }[];
+            if (orphans.length > 0) {
+              db.exec(`UPDATE t_users SET ${col} = NULL WHERE ${col} IS NOT NULL AND ${col} NOT IN (SELECT id FROM ${parent})`);
+              log.warn(`[MIGRATION V74] ${orphans.length} ligne(s) t_users avec ${col} orphelin neutralisée(s) (→ NULL) : ${orphans.map(r => `id_user=${r.id_user} login=${r.login} ${col}=${r.v}`).join(', ')}`);
+            }
+          }
+        }
+
+        // Écarts de clés étrangères PRÉEXISTANTS (ex. rôle orphelin rapatrié avec foreign_keys OFF par
+        // downstream.ts) : mesurés avant, la migration ne doit pas en AJOUTER ; ceux d'avant sont
+        // conservés à l'identique et signalés (pas de suppression de données, pas de RECOVERY_REQUIRED
+        // pour un défaut que la migration n'a pas créé).
+        const fkCount = (t: string) => (tableSql(t) ? (db.pragma(`foreign_key_check(${t})`) as any[]).length : 0);
+        const fkBefore: Record<string, number> = { t_users: fkCount('t_users'), t_user_roles: fkCount('t_user_roles') };
+        for (const [t, n] of Object.entries(fkBefore)) {
+          if (n > 0) log.warn(`[MIGRATION V74] ${n} écart(s) de clé étrangère PRÉEXISTANT(S) dans ${t} : lignes conservées telles quelles.`);
+        }
+
+        // ── Reconstruction create/copy/drop/rename (t_users avant t_user_roles) ────
+        for (const target of targets) {
+          const tmp = `${target.name}_v74_new`;
+          const countBefore = countOf(target.name);
+          const seqBefore = (db.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(target.name) as { seq: number } | undefined)?.seq ?? null;
+          const oldIndexes = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(target.name) as { name: string; sql: string }[];
+          const oldTriggers = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? AND sql IS NOT NULL").all(target.name) as { name: string; sql: string }[];
+          const cols = (db.pragma(`table_info(${target.name})`) as { name: string }[]).map(c => quoteIdent(c.name)).join(', ');
+
+          const headerRe = new RegExp(`^(\\s*CREATE\\s+TABLE\\s+)(?:IF\\s+NOT\\s+EXISTS\\s+)?(["\`\\[]?)${target.name}(["\`\\]]?)(\\s*\\()`, 'i');
+          if (!headerRe.test(target.sql)) {
+            throw new Error(`En-tête CREATE TABLE de ${target.name} inattendu : ${target.sql.slice(0, 80)}`);
+          }
+          let newSql = target.sql.replace(headerRe, `$1${tmp}$4`);
+          newSql = newSql.replace(/CHECK\s*\(\s*role\s+IN\s*\([^)]+\)\s*\)/i, `CHECK(role IN (${V74_ROLE_LIST}))`);
+          // Anti-régression : si le remplacement n'a rien trouvé, échec bruyant plutôt qu'une table inchangée.
+          if (!newSql.includes(`'${V74_ROLE}'`)) {
+            throw new Error(`Le remplacement de la contrainte CHECK(role) de ${target.name} a échoué : '${V74_ROLE}' absent du SQL généré.`);
+          }
+
+          db.exec(`DROP TABLE IF EXISTS ${quoteIdent(tmp)}`);
+          db.exec(newSql);
+          db.exec(`INSERT INTO ${quoteIdent(tmp)} (${cols}) SELECT ${cols} FROM ${quoteIdent(target.name)}`);
+          const countCopied = countOf(tmp);
+          if (countCopied !== countBefore) {
+            throw new Error(`Perte de données détectée sur ${target.name} ! Avant=${countBefore}, Copié=${countCopied}`);
+          }
+
+          // DROP de l'ancienne table (libère les noms d'index et de triggers), puis RENAME de la nouvelle.
+          db.exec(`DROP TABLE ${quoteIdent(target.name)}`);
+          db.exec(`ALTER TABLE ${quoteIdent(tmp)} RENAME TO ${quoteIdent(target.name)}`);
+          for (const idx of oldIndexes) db.exec(idx.sql);
+          for (const trg of oldTriggers) db.exec(trg.sql);
+
+          if (seqBefore !== null) {
+            const upd = db.prepare('UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?').run(seqBefore, target.name);
+            if (upd.changes === 0) {
+              db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(target.name, seqBefore);
+            }
+          }
+
+          const countAfter = countOf(target.name);
+          if (countAfter !== countBefore) {
+            throw new Error(`Perte de données détectée sur ${target.name} ! Avant=${countBefore}, Après=${countAfter}`);
+          }
+          log.info(`[MIGRATION V74] ${target.name} reconstruite et vérifiée : ${countAfter} ligne(s), ${oldIndexes.length} index et ${oldTriggers.length} trigger(s) recréé(s).`);
+        }
+
+        const integrity = db.pragma('integrity_check', { simple: true });
+        if (typeof integrity === 'string' && integrity.toLowerCase() !== 'ok') {
+          throw new Error(`Integrity check failed: ${integrity}`);
+        }
+        log.info('[MIGRATION V74] PRAGMA integrity_check (avant commit) = ok');
+
+        for (const t of ['t_users', 't_user_roles']) {
+          const after = fkCount(t);
+          if (after > fkBefore[t]) {
+            throw new Error(`Foreign key check failed (${t}) : ${after} écart(s) après reconstruction contre ${fkBefore[t]} avant.`);
+          }
+        }
+        // t_logs : seules les FK vers une table ABSENTE bloquent (lignes orphelines conservées, cf. V72).
+        const broken = findBrokenForeignKeys(db).filter(b => ['t_users', 't_user_roles', 't_logs'].includes(b.table));
+        if (broken.length > 0) {
+          throw new Error(`Clé(s) étrangère(s) vers une table absente après reconstruction : ${broken.map(b => `${b.table}(${b.from}) → ${b.target}`).join(', ')}`);
+        }
+        log.info('[MIGRATION V74] PRAGMA foreign_key_check(t_users, t_user_roles) = pass ; FK de t_logs intactes');
+
+        db.exec('COMMIT');
+        log.info('[MIGRATION V74] Transaction COMMIT successfully.');
+      } catch (e: any) {
+        db.exec('ROLLBACK');
+        log.error(`[MIGRATION V74] ROLLBACK déclenché suite à erreur : ${e.message}`);
+        throw e;
+      }
+    } finally {
+      if (fkState) {
+        db.pragma('foreign_keys = ON');
+      }
+    }
+
+    log.info(`[MIGRATION V74] GLOBAL PRAGMA integrity_check de fin = ${db.pragma('integrity_check', { simple: true })}`);
+    log.info("[MIGRATION V74] CHECK(role) de t_users et t_user_roles mis à jour avec succès pour inclure 'AGENT_CONSULTATION_TERRAIN'.");
+  } catch (e: any) {
+    log.error('[MIGRATION V74] Échec :', e.message);
+    // Comme V64 : l'échec remonte à runMigrations (RECOVERY_REQUIRED, user_version inchangé).
+    throw e;
   }
 }
 

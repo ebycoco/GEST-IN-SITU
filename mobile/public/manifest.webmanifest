@@ -1,7 +1,7 @@
 {
-  "name": "GEST-IN-SITU Vérification",
-  "short_name": "GIS Vérif",
-  "description": "Vérification et délivrance des cartes CMU (opérateurs de vérification).",
+  "name": "GEST-IN-SITU",
+  "short_name": "GEST-IN-SITU",
+  "description": "Gestion des cartes CMU sur le terrain.",
   "lang": "fr",
   "start_url": "/",
   "scope": "/",

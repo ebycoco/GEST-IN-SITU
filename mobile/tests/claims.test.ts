@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeJwtPayload, isAllowedV1, readGisClaims } from '../src/lib/claims';
+import { decodeJwtPayload, isAllowedV1, isConsultation, profilDe, readGisClaims } from '../src/lib/claims';
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (o: unknown) => {
@@ -46,6 +46,17 @@ describe('claims gis_* du jeton', () => {
     expect(isAllowedV1(readGisClaims(jwt({ ...BASE, gis_roles: ['OPERATEUR_RECHERCHE'] })))).toBe(false);
     expect(isAllowedV1(readGisClaims(jwt({ ...BASE, gis_site_id: null })))).toBe(false);
     expect(isAllowedV1(null)).toBe(false);
+  });
+  it('deux profils : verification, ou consultation (role exclusif, avec un site)', () => {
+    const C = 'AGENT_CONSULTATION_TERRAIN';
+    const consult = { ...BASE, gis_centre_id: null, gis_primary_role: C, gis_roles: [C] };
+    expect(profilDe(readGisClaims(jwt(BASE)))).toBe('verification');
+    expect(profilDe(readGisClaims(jwt(consult)))).toBe('consultation');
+    expect(isAllowedV1(readGisClaims(jwt(consult)))).toBe(false);
+    expect(isConsultation(readGisClaims(jwt({ ...consult, gis_roles: [C, 'ADMIN_CENTRE'] })))).toBe(false);
+    expect(profilDe(readGisClaims(jwt({ ...consult, gis_roles: [] })))).toBeNull();
+    expect(profilDe(readGisClaims(jwt({ ...consult, gis_site_id: null })))).toBeNull();
+    expect(profilDe(null)).toBeNull();
   });
   it('centre absent : null (affiche « Sans centre »)', () => {
     expect(readGisClaims(jwt({ ...BASE, gis_centre_id: null }))?.centreId).toBeNull();

@@ -19,6 +19,8 @@ interface FauxAuth {
 let dernierAuth: FauxAuth;
 let optionsClient: { auth?: Record<string, unknown> } | undefined;
 let jetonCourant = '';
+const abortSignal = vi.fn();
+const rpc = vi.fn((_nom: string, _args?: unknown) => ({ abortSignal }));
 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: vi.fn((_u: string, _k: string, opts: { auth?: Record<string, unknown> }) => {
@@ -34,11 +36,11 @@ vi.mock('@supabase/supabase-js', () => ({
       }),
       stopAutoRefresh: vi.fn(async () => undefined),
     };
-    return { auth: dernierAuth, from: vi.fn() };
+    return { auth: dernierAuth, from: vi.fn(), rpc };
   }),
 }));
 
-import { fermerSession, restaurerSession } from '../src/lib/api';
+import { ficheConsultation, fermerSession, localiser, restaurerSession } from '../src/lib/api';
 import { IDLE_TIMEOUT_MS } from '../src/lib/idleLock';
 import { CLE_ACTIVITE, CLE_AUTH, CLE_LOGIN } from '../src/lib/stockageSession';
 
@@ -120,6 +122,36 @@ describe('restaurerSession (page rechargee)', () => {
     // pas de CLE_AUTH : le faux getSession rend { session: null }
     expect(await restaurerSession()).toBeNull();
     expect(cles()).toEqual([]);
+  });
+});
+
+describe('profil consultation', () => {
+  const C = 'AGENT_CONSULTATION_TERRAIN';
+  const claims = { ...CLAIMS_OK, gis_roles: [C], gis_primary_role: C };
+
+  it('session restauree avec le profil consultation, sans resultat stocke', async () => {
+    poserSession({ jeton: jeton(claims), activiteIlYaMs: 1000 });
+    expect((await restaurerSession())?.session.profil).toBe('consultation');
+    abortSignal.mockResolvedValueOnce({ data: { code: 'OK', resultats: [] }, error: null, status: 200 });
+    const r = await localiser({ mode: 'TEL', tel: '0701020304' });
+    expect(r).toMatchObject({ ok: true, data: { code: 'OK' } });
+    expect(rpc).toHaveBeenLastCalledWith('fn_mobile_localiser_carte', { p_nom: null, p_prenoms: null, p_tel: '0701020304' });
+    expect(cles()).toEqual([CLE_ACTIVITE, CLE_AUTH, CLE_LOGIN].sort());
+  });
+
+  it('echecs : reseau, role, exception, session fermee', async () => {
+    poserSession({ jeton: jeton(claims), activiteIlYaMs: 1000 });
+    await restaurerSession();
+    abortSignal.mockResolvedValueOnce({ data: null, error: { code: '', message: 'Failed to fetch' }, status: 0 });
+    expect(await localiser({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA' })).toEqual({ ok: false, echec: 'reseau' });
+    expect(rpc).toHaveBeenLastCalledWith('fn_mobile_localiser_carte', { p_nom: 'KOFFI', p_prenoms: 'AYA', p_tel: null });
+    abortSignal.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'GIS mobile : role non autorise' }, status: 403 });
+    expect(await ficheConsultation('s-1')).toEqual({ ok: false, echec: 'role' });
+    expect(rpc).toHaveBeenLastCalledWith('fn_mobile_fiche_consultation', { p_sync_id: 's-1' });
+    abortSignal.mockRejectedValueOnce(new Error('boom'));
+    expect(await ficheConsultation('s-1')).toEqual({ ok: false, echec: 'reseau' });
+    await fermerSession();
+    expect(await localiser({ mode: 'TEL', tel: '0701020304' })).toEqual({ ok: false, echec: 'session' });
   });
 });
 

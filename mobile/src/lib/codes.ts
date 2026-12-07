@@ -43,7 +43,7 @@ const RETRAIT: Record<string, Message> = {
   INTROUVABLE: { titre: 'Carte introuvable', texte: 'Cette carte n\'existe plus dans le cloud. Relancez la recherche.', variante: 'err' },
   PARAMETRES_INVALIDES: { titre: 'Informations incomplètes', texte: 'Vérifiez le nom et le téléphone du retirant (10 chiffres). Si la fiche n\'a pas de numéro enregistré, saisissez-en un.', variante: 'warn' },
   OCCUPEE: { titre: 'Carte en cours de traitement', texte: 'Un autre retrait de cette carte est en cours. Rien n\'a été enregistré. Patientez quelques secondes puis confirmez à nouveau.', variante: 'warn' },
-  ROLE_NON_AUTORISE: { titre: 'Accès réservé', texte: 'Cette version téléphone est réservée aux opérateurs de vérification.', variante: 'info' },
+  ROLE_NON_AUTORISE: { titre: 'Accès réservé', texte: 'Ce compte n\'a pas accès à cette fonction de l\'application téléphone. Contactez votre administrateur.', variante: 'info' },
 };
 
 const INCONNU: Message = {
@@ -87,6 +87,62 @@ const FIN_SESSION: Record<string, Message> = {
 /** Message de deconnexion si `code` impose la fin de session, sinon null. */
 export function messageFinSession(code: string): Message | null {
   return Object.prototype.hasOwnProperty.call(FIN_SESSION, code) ? (FIN_SESSION[code] ?? null) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Consultation terrain (0024)
+
+export const MSG_CONSULTATION = {
+  aucune: {
+    titre: 'Aucune carte trouvée',
+    texte: 'Vérifiez l\'orthographe du nom et des prénoms, ou essayez avec le numéro de téléphone.',
+    variante: 'info',
+  },
+  horsLigne: {
+    titre: 'Hors-ligne',
+    texte: 'La recherche n\'a pas pu être envoyée. Vérifiez votre connexion puis réessayez.',
+    variante: 'off',
+  },
+  serveur: {
+    titre: 'Service indisponible',
+    texte: 'Le serveur n\'a pas répondu correctement. Réessayez dans un instant.',
+    variante: 'err',
+  },
+  parametres: {
+    titre: 'Recherche incomplète',
+    texte: 'Saisissez le nom et les prénoms (2 lettres au moins), ou un numéro de 8 à 10 chiffres.',
+    variante: 'warn',
+  },
+  tronque: {
+    titre: 'Plus de 20 cartes trouvées',
+    texte: 'Seules 20 sont affichées. Précisez la recherche : plus de prénoms, ou le numéro de téléphone.',
+    variante: 'warn',
+  },
+  inversion: {
+    titre: 'Nom et prénoms inversés ?',
+    texte: 'Ces cartes ont été trouvées en inversant le nom et les prénoms. Vérifiez bien l\'identité.',
+    variante: 'warn',
+  },
+  ficheNonActualisee: {
+    titre: 'Fiche non actualisée',
+    texte: 'Pas de réponse du serveur : ces informations sont celles de votre recherche.',
+    variante: 'off',
+  },
+  ficheIntrouvable: {
+    titre: 'Carte introuvable',
+    texte: 'Cette carte n\'est plus dans le cloud. Les informations ci-dessous datent de votre recherche : relancez-la.',
+    variante: 'warn',
+  },
+} as const satisfies Record<string, Message>;
+
+/** TROP_DE_RECHERCHES : attente annoncee en minutes (arrondie au-dessus). */
+export function messageTropDeRecherches(secondes: number | null): Message {
+  const min = secondes !== null && secondes > 0 ? Math.ceil(secondes / 60) : 10;
+  return {
+    titre: 'Trop de recherches',
+    texte: `La limite est atteinte pour ce compte. Réessayez dans ${min} minute${min > 1 ? 's' : ''}.`,
+    variante: 'warn',
+  };
 }
 
 /** Refus pour lesquels l'operateur peut revenir au formulaire / recapitulatif. */
@@ -154,7 +210,7 @@ export function messageConnexion(i: IssueConnexion): Message | null {
     case 'offline':
       return { titre: 'Hors-ligne', texte: 'Une connexion Internet est requise. Activez les données mobiles ou le Wi-Fi, puis réessayez.', variante: 'off' };
     case 'role':
-      return { titre: 'Accès réservé', texte: 'Cette version téléphone est réservée aux opérateurs de vérification.', variante: 'info' };
+      return { titre: 'Accès réservé', texte: 'Ce compte n\'a pas accès à l\'application téléphone. Contactez votre administrateur.', variante: 'info' };
     case 'config':
       return { titre: 'Application mal configurée', texte: 'Adresse du serveur manquante. Contactez votre administrateur.', variante: 'err' };
     case 'service':

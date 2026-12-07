@@ -14,6 +14,12 @@ export default function RoleRedirect() {
   useEffect(() => {
     clearResumeContext();
   }, []);
+
+  // Filet de sécurité : le compte consultation terrain est déjà refusé par auth:login côté main.
+  // Évalué avant la reprise de page, pour qu'aucune route ne lui soit jamais proposée.
+  if (user?.role === 'AGENT_CONSULTATION_TERRAIN') {
+    return <PhoneOnlyAccountLogout />;
+  }
   if (user && resumeRoute) {
     return <Navigate to={resumeRoute} replace />;
   }
@@ -48,6 +54,21 @@ export default function RoleRedirect() {
     default:
       return <RoleUnknownFallback role={user.role} />;
   }
+}
+
+/**
+ * Déconnecte immédiatement un compte réservé au téléphone. logout() vide le store (user = null),
+ * ce qui ramène à /login ; l'id fixe du toast évite un doublon en double rendu.
+ */
+function PhoneOnlyAccountLogout() {
+  useEffect(() => {
+    toast.error("Ce compte s'utilise uniquement sur l'application téléphone.", {
+      duration: 6000,
+      id: 'role-redirect-phone-only',
+    });
+    useAuthStore.getState().logout();
+  }, []);
+  return null;
 }
 
 /**

@@ -14,7 +14,9 @@ import log from 'electron-log';
 export const VALID_USER_ROLES: readonly string[] = [
   'SUPER ADMIN', 'ADMINISTRATEUR_SITE', 'ADMIN_CENTRE',
   'OPERATEUR_VERIFICATION', 'OPERATEUR_QUALITE', 'OPERATEUR_SAISIE',
-  'OPERATEUR_LOGISTIQUE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT'
+  'OPERATEUR_LOGISTIQUE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT',
+  // Compte partagé de consultation (téléphone) : descend sur les postes pour y être géré, sans connexion bureau.
+  'AGENT_CONSULTATION_TERRAIN'
 ];
 
 export interface CloudUserRow {

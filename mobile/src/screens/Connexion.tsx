@@ -17,6 +17,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefOb
 import { connecter, type SessionInfo } from '../lib/api';
 import { messageConnexion, type Message } from '../lib/codes';
 import { Bandeau, Pied } from '../ui';
+import { BoutonInstaller } from './Installation';
 import logoGis from '../assets/logo-gis.png';
 
 function ChampMotDePasse(props: { id: string; valeur: string; onChange: (v: string) => void; disabled: boolean; err: boolean; inputRef: RefObject<HTMLInputElement | null> }) {
@@ -115,6 +116,7 @@ export function EcranConnexion(props: {
         </div>
         <ChampMotDePasse id="mdp" valeur={mdp} onChange={setMdp} disabled={envoi} err={errChamps} inputRef={mdpRef} />
         </div>
+        <BoutonInstaller />
       </main>
       <Pied>
         <button className="btn btn-soleil" type="submit" disabled={envoi || login.trim() === '' || mdp === ''}>

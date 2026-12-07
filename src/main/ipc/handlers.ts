@@ -365,6 +365,10 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       if (e.message === 'SITE_SUSPENDU') {
         throw new Error('SITE_SUSPENDU');
       }
+      // Compte consultation terrain : refusé sur le poste par authenticateUser(), aucune session ouverte.
+      if (e.message === 'COMPTE_TELEPHONE_UNIQUEMENT') {
+        throw e;
+      }
       return null;
     }
   });

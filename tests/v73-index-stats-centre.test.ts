@@ -83,9 +83,9 @@ afterAll(() => {
 });
 
 describe('Migration V73 — idx_cartes_stats_dp_centre', () => {
-  it('SCHEMA_VERSION = 73 et installation neuve : index créé, user_version estampillé', () => {
-    expect(schema.SCHEMA_VERSION).toBe(73);
-    expect(db.pragma('user_version', { simple: true })).toBe(73);
+  it('SCHEMA_VERSION >= 73 et installation neuve : index créé, user_version estampillé', () => {
+    expect(schema.SCHEMA_VERSION).toBeGreaterThanOrEqual(73);
+    expect(db.pragma('user_version', { simple: true })).toBe(schema.SCHEMA_VERSION);
     expect(indexNames(db)).toContain(INDEX);
     const cols = (db.prepare(`PRAGMA index_info(${INDEX})`).all() as { name: string }[]).map(c => c.name);
     expect(cols).toEqual(['site_id', 'centre_id', 'noms', 'prenoms', 'date_de_naissance', 'cle_doublon']);
@@ -108,7 +108,7 @@ describe('Migration V73 — idx_cartes_stats_dp_centre', () => {
     expect(() => schema.runMigrations(db)).not.toThrow();
 
     expect(indexNames(db)).toContain(INDEX);
-    expect(db.pragma('user_version', { simple: true })).toBe(73);
+    expect(db.pragma('user_version', { simple: true })).toBe(schema.SCHEMA_VERSION);
     expect((db.prepare('SELECT COUNT(*) AS c FROM t_cartes').get() as { c: number }).c).toBe(avant);
   });
 

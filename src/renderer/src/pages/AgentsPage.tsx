@@ -30,7 +30,11 @@ const AVAILABLE_ROLES = [
   { value: 'OPERATEUR_APUREMENT', label: 'Opérateur Apurement (Émargement historique)' },
   { value: 'ADMINISTRATEUR_SITE', label: 'Administrateur de Site (Totalité)' },
   { value: 'ADMIN_CENTRE', label: 'Administrateur de Centre (Local)' },
+  { value: 'AGENT_CONSULTATION_TERRAIN', label: 'Consultation terrain (téléphone, lecture seule)' },
 ];
+
+// Compte partagé par site, utilisé sur le téléphone seulement : rôle exclusif, sans centre.
+const CONSULTATION_ROLE = 'AGENT_CONSULTATION_TERRAIN';
 
 // Libellés courts des badges de rôle du tableau (libellé complet en title). Affichage seul.
 const ROLE_SHORT_LABELS: Record<string, string> = {
@@ -43,6 +47,7 @@ const ROLE_SHORT_LABELS: Record<string, string> = {
   OPERATEUR_QUALITE: 'Qualité',
   OPERATEUR_APUREMENT: 'Apurement',
   OPERATEUR_INVENTAIRE: 'Inventaire',
+  AGENT_CONSULTATION_TERRAIN: 'Consultation tél.',
 };
 
 // Grille unique partagée par l'en-tête et les lignes du tableau Agents
@@ -80,7 +85,7 @@ export default function AgentsPage() {
     }
     // M-2 fix : un ADMIN_CENTRE ne doit pas pouvoir créer un autre ADMIN_CENTRE
     if (userContext?.role === 'ADMIN_CENTRE') {
-      return AVAILABLE_ROLES.filter(r => !['SUPER ADMIN', 'ADMINISTRATEUR_SITE', 'ADMIN_CENTRE'].includes(r.value));
+      return AVAILABLE_ROLES.filter(r => !['SUPER ADMIN', 'ADMINISTRATEUR_SITE', 'ADMIN_CENTRE', CONSULTATION_ROLE].includes(r.value));
     }
     return AVAILABLE_ROLES.filter(r => !['SUPER ADMIN', 'ADMINISTRATEUR_SITE'].includes(r.value));
   }, [userContext?.role]);
@@ -226,7 +231,23 @@ export default function AgentsPage() {
   const emailLegacy = !emailChanged && !!rawEmailError;
   const phoneLegacy = !phoneChanged && !!rawPhoneError;
 
+  const isConsultationForm = formData.roles.includes(CONSULTATION_ROLE);
+  // Ni conversion ni cumul : à l'édition, un compte consultation ne propose que son rôle (verrouillé)
+  // et les autres comptes ne se voient pas proposer ce rôle. Le serveur reste l'autorité.
+  const formRoles = isEditing
+    ? (isConsultationForm
+      ? AVAILABLE_ROLES.filter(r => r.value === CONSULTATION_ROLE)
+      : visibleRoles.filter(r => r.value !== CONSULTATION_ROLE))
+    : visibleRoles;
+
   const toggleRole = (role: string) => {
+    // Rôle exclusif : le cocher remplace tous les autres et retire le centre ; le décocher
+    // (création uniquement) revient au rôle proposé par défaut.
+    if (role === CONSULTATION_ROLE) {
+      const next = isConsultationForm ? 'OPERATEUR_VERIFICATION' : CONSULTATION_ROLE;
+      setFormData({ ...formData, roles: [next], role: next, centre_id: '' });
+      return;
+    }
     // Principal conservé tant qu'il reste coché ; s'il est décoché, le premier rôle restant
     // hors SUPER ADMIN le remplace (règles détaillées dans agentsRoleToggle.ts).
     const result = computeRoleToggle(formData.roles, formData.role, role);
@@ -814,6 +835,8 @@ export default function AgentsPage() {
                 {/* ACTIONS */}
                 <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexShrink: 0 }}>
                   {/* Un compte SUPER ADMIN (visible seulement pour ROOT) n'offre que la réinitialisation du mot de passe */}
+                  {/* Compte consultation terrain : aucune action pour un ADMIN_CENTRE (refusées aussi par le serveur) */}
+                  {!(userContext?.role === 'ADMIN_CENTRE' && u.role === CONSULTATION_ROLE) && (<>
                   {u.role !== 'SUPER ADMIN' && (isRootSession || !isSuperAdminAccount(u)) && (
                     <button className="btn btn-icon btn-outline btn-sm" onClick={() => openEditModal(u)} title="Modifier">
                       <Edit size={14} />
@@ -834,6 +857,7 @@ export default function AgentsPage() {
                       </button>
                     </>
                   )}
+                  </>)}
                 </div>
 
               </div>
@@ -1085,25 +1109,36 @@ export default function AgentsPage() {
                   borderRadius: 16,
                   border: '1px solid rgba(255, 255, 255, 0.05)'
                 }}>
-                  {visibleRoles.map(r => (
-                    <label key={r.value} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', color: 'white', fontSize: 13, padding: '4px 0' }}>
-                      <input
-                        type="checkbox"
-                        checked={formData.roles.includes(r.value)}
-                        onChange={() => toggleRole(r.value)}
-                        style={{
-                          accentColor: '#fbbf24',
-                          width: 16,
-                          height: 16,
-                          cursor: 'pointer'
-                        }}
-                      />
-                      <span>{r.label}</span>
-                    </label>
-                  ))}
+                  {formRoles.map(r => {
+                    const locked = isConsultationForm && (isEditing || r.value !== CONSULTATION_ROLE);
+                    return (
+                      <label key={r.value} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: locked ? 'not-allowed' : 'pointer', color: 'white', fontSize: 13, padding: '4px 0', opacity: locked && !isEditing ? 0.45 : 1 }}>
+                        <input
+                          type="checkbox"
+                          data-testid={`agent-role-checkbox-${r.value}`}
+                          checked={formData.roles.includes(r.value)}
+                          disabled={locked}
+                          onChange={() => toggleRole(r.value)}
+                          style={{
+                            accentColor: '#fbbf24',
+                            width: 16,
+                            height: 16,
+                            cursor: locked ? 'not-allowed' : 'pointer'
+                          }}
+                        />
+                        <span>{r.label}</span>
+                      </label>
+                    );
+                  })}
                 </div>
+                {isConsultationForm && (
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 8, lineHeight: 1.4 }}>
+                    Compte partagé du site, utilisable uniquement sur l'application téléphone. Un seul compte actif par site, sans centre ni autre rôle.
+                  </div>
+                )}
               </div>
 
+              {!isConsultationForm && (
               <div className="form-group">
                 <label className="form-label" style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8, display: 'block' }}>
                   Affectation Centre
@@ -1125,6 +1160,7 @@ export default function AgentsPage() {
                   <div style={{ position: 'absolute', right: 16, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: 'var(--text-muted)' }}>▼</div>
                 </div>
               </div>
+              )}
 
               </div>
 

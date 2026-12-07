@@ -1,4 +1,5 @@
-// Acces serveur : connexion (gis-login puis verifyOtp) et les deux fonctions RPC de 0020.
+// Acces serveur : connexion (gis-login puis verifyOtp), fonctions RPC de 0020 (retrait) et
+// de 0024 (consultation terrain, lecture seule).
 //
 // SESSION (choix documente, revise apres essai reel Android/Chrome) : supabase-js avec
 // persistSession: true et auth.storage = window.sessionStorage (lib/stockageSession.ts),
@@ -33,10 +34,17 @@
 
 import { createClient, type EmailOtpType, type SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config';
-import { isAllowedV1, readGisClaims, type GisClaims } from './claims';
+import { profilDe, readGisClaims, type GisClaims, type Profil } from './claims';
 import { issueGisLogin, type IssueConnexion } from './codes';
 import { parseRecherche, type ResultatRecherche } from './cards';
 import { parseStats, type StatsOperateur } from './stats';
+import {
+  parseFiche,
+  parseLocalisation,
+  type CriteresLocalisation,
+  type ReponseFiche,
+  type ReponseLocalisation,
+} from './consultation';
 import { IDLE_TIMEOUT_MS, inactiviteDepassee } from './idleLock';
 import {
   CLE_AUTH,
@@ -52,6 +60,7 @@ import {
 export interface SessionInfo {
   login: string;
   claims: GisClaims;
+  profil: Profil;
   centreNom: string | null;
 }
 
@@ -131,7 +140,7 @@ export async function fermerSession(): Promise<void> {
 /**
  * Restauration au demarrage (page rechargee). Rend la session si TOUT est valide :
  * session presente dans l'onglet, delai d'inactivite non depasse, jeton valide ou
- * renouvelable, claims gis_* conformes (role OPERATEUR_VERIFICATION, site). Sinon tout est
+ * renouvelable, claims gis_* conformes (profilDe, site). Sinon tout est
  * efface et on rend null (ecran de connexion, sans erreur bloquante). Ne leve jamais.
  * Appels simultanes (React StrictMode en developpement) : une seule restauration.
  */
@@ -160,12 +169,13 @@ async function restaurer(): Promise<{ session: SessionInfo; derniereActivite: nu
     const { data, error } = await c.auth.getSession();
     if (error || !data.session || derniere === null) throw new Error('session');
     const claims = readGisClaims(data.session.access_token);
-    if (!isAllowedV1(claims)) throw new Error('claims');
+    const profil = profilDe(claims);
+    if (claims === null || profil === null) throw new Error('claims');
     await fermerClientPrecedent();
     client = c;
     epoque++;
     return {
-      session: { login: lireLogin() ?? 'Opérateur', claims, centreNom: await nomCentre(claims.centreId) },
+      session: { login: lireLogin() ?? 'Opérateur', claims, profil, centreNom: await nomCentre(claims.centreId) },
       derniereActivite: derniere,
     };
   } catch {
@@ -273,7 +283,8 @@ export async function connecter(
   }
 
   const claims = readGisClaims(jeton);
-  if (!isAllowedV1(claims) || (expectedSyncId !== undefined && claims.syncId !== expectedSyncId)) {
+  const profil = profilDe(claims);
+  if (claims === null || profil === null || (expectedSyncId !== undefined && claims.syncId !== expectedSyncId)) {
     await c.auth.stopAutoRefresh().catch(() => undefined);
     await c.auth.signOut({ scope: 'local' }).catch(() => undefined);
     effacerStockage();
@@ -285,7 +296,7 @@ export async function connecter(
   // Activite initiale + identifiant : un rechargement juste apres la connexion restaure la session.
   ecrireActivite(Date.now());
   ecrireLogin(login.trim());
-  return { ok: true, session: { login: login.trim(), claims, centreNom: await nomCentre(claims.centreId) } };
+  return { ok: true, session: { login: login.trim(), claims, profil, centreNom: await nomCentre(claims.centreId) } };
 }
 
 /** Nom du centre pour la barre du haut (affichage seulement, best effort ; sinon numero). */
@@ -400,4 +411,41 @@ export async function delivrer(d: DemandeRetrait): Promise<Appel<ReponseRetrait>
     .abortSignal(AbortSignal.timeout(DELAI_APPEL_MS));
   if (error) return { ok: false, echec: classerErreur(status, error.code, error.message) };
   return { ok: true, data: parseRetrait(data) };
+}
+
+// ---------------------------------------------------------------------------
+// Consultation terrain (0024) : deux lectures. Meme delai maximal et meme classement
+// d'erreurs que les autres appels ; ne levent jamais (aucun indicateur « en cours » bloque).
+// Les reponses (donnees personnelles) restent en memoire, aucune n'est stockee.
+
+export async function localiser(cr: CriteresLocalisation): Promise<Appel<ReponseLocalisation>> {
+  const client = await clientActif();
+  if (!client) return { ok: false, echec: 'session' };
+  const args =
+    cr.mode === 'NOM'
+      ? { p_nom: cr.nom, p_prenoms: cr.prenoms, p_tel: null }
+      : { p_nom: null, p_prenoms: null, p_tel: cr.tel };
+  try {
+    const { data, error, status } = await client
+      .rpc('fn_mobile_localiser_carte', args)
+      .abortSignal(AbortSignal.timeout(DELAI_APPEL_MS));
+    if (error) return { ok: false, echec: classerErreur(status, error.code, error.message) };
+    return { ok: true, data: parseLocalisation(data) };
+  } catch {
+    return { ok: false, echec: 'reseau' };
+  }
+}
+
+export async function ficheConsultation(syncId: string): Promise<Appel<ReponseFiche>> {
+  const client = await clientActif();
+  if (!client) return { ok: false, echec: 'session' };
+  try {
+    const { data, error, status } = await client
+      .rpc('fn_mobile_fiche_consultation', { p_sync_id: syncId })
+      .abortSignal(AbortSignal.timeout(DELAI_APPEL_MS));
+    if (error) return { ok: false, echec: classerErreur(status, error.code, error.message) };
+    return { ok: true, data: parseFiche(data) };
+  } catch {
+    return { ok: false, echec: 'reseau' };
+  }
 }

@@ -1,4 +1,7 @@
 // Enchainement des ecrans du client telephone (OPERATEUR_VERIFICATION, v1).
+// Profil consultation (AGENT_CONSULTATION_TERRAIN) : connexion, restauration, verrou,
+// deconnexion et mise a jour restent ici ; les ecrans et les donnees sont dans
+// AppConsultation.tsx, demonte (donc efface de la memoire) au verrou et a la deconnexion.
 //
 // Etat : uniquement en memoire React (aucun localStorage / IndexedDB pour les cartes).
 // Deconnexion = signOut local + client jete + tout l'etat remis a zero.
@@ -24,6 +27,7 @@
 // « Actualiser » ne recharge que l'ecran affiche ; le toucher compte comme activite via les
 // ecouteurs pointerdown / keydown du verrou.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AppConsultation } from './AppConsultation';
 import { attendreSiAJour, PERIME } from './lib/actualiser';
 import { delivrer, fermerSession, mesStats, rechercher, restaurerSession, type Appel, type Criteres, type EchecAppel, type ReponseRetrait, type SessionInfo } from './lib/api';
 import { etatFiche, type Carte, type ResultatRecherche } from './lib/cards';
@@ -345,8 +349,9 @@ export function App() {
   );
 
   // Ouverture de session, restauration, deverrouillage : chargement silencieux (nom du site).
+  // Profil consultation : aucune statistique (le serveur la refuserait, 42501).
   useEffect(() => {
-    if (!session || verrou) return;
+    if (!session || verrou || session.profil !== 'verification') return;
     void chargerStats(true);
   }, [session, verrou, chargerStats]);
 
@@ -659,6 +664,18 @@ export function App() {
         onDeconnexion={() => deconnecter()}
         onEtat={setEtatFormulaire}
         miseAJour={bandeauMaj}
+      />
+    );
+  }
+
+  if (session.profil === 'consultation') {
+    return (
+      <AppConsultation
+        login={session.login}
+        enLigne={enLigne}
+        miseAJour={bandeauMaj}
+        onDeconnexion={deconnecter}
+        onSessionExpiree={() => verrouiller('session', false)}
       />
     );
   }

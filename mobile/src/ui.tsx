@@ -91,11 +91,11 @@ export function BandeauMiseAJour({ onMettreAJour }: { onMettreAJour: () => void 
   );
 }
 
-export function BandeHorsLigne({ enLigne }: { enLigne: boolean }) {
+export function BandeHorsLigne({ enLigne, texte = 'Internet est obligatoire pour rechercher et délivrer.' }: { enLigne: boolean; texte?: string }) {
   if (enLigne) return null;
   return (
     <div className="horsligne" role="status">
-      Hors-ligne : Internet est obligatoire pour rechercher et délivrer.
+      Hors-ligne : {texte}
     </div>
   );
 }

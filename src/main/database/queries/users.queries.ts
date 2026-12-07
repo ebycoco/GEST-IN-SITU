@@ -23,11 +23,12 @@ const ASSIGNABLE_ROLES_BY_CREATOR: Record<string, string[]> = {
   'SUPER ADMIN': [
     'SUPER ADMIN', 'ADMINISTRATEUR_SITE', 'ADMIN_CENTRE',
     'OPERATEUR_VERIFICATION', 'OPERATEUR_SAISIE', 'OPERATEUR_LOGISTIQUE',
-    'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT'
+    'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT', 'AGENT_CONSULTATION_TERRAIN'
   ],
   'ADMINISTRATEUR_SITE': [
     'ADMIN_CENTRE', 'OPERATEUR_VERIFICATION', 'OPERATEUR_SAISIE',
-    'OPERATEUR_LOGISTIQUE', 'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT'
+    'OPERATEUR_LOGISTIQUE', 'OPERATEUR_QUALITE', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_APUREMENT',
+    'AGENT_CONSULTATION_TERRAIN'
   ],
   'ADMIN_CENTRE': [
     'OPERATEUR_VERIFICATION', 'OPERATEUR_SAISIE',
@@ -125,6 +126,34 @@ function assertTargetNotSuperAdmin(db: Db, targetId: number, caller?: { role: st
   }
 }
 
+// ── Compte « consultation terrain » (téléphone, lecture seule) ──────────────────────────
+// Un compte ACTIF par site, partagé, rôle EXCLUSIF, sans centre. Mêmes règles que le cloud
+// (supabase/migrations/0024 : index unique partiel + trigger 23514) appliquées ici AVANT
+// écriture, pour qu'un poste n'enfile pas une ligne que le cloud refusera.
+const CONSULTATION_ROLE = 'AGENT_CONSULTATION_TERRAIN';
+const CONSULTATION_EXISTS_MESSAGE = "Un compte consultation terrain existe déjà pour ce site";
+const CONSULTATION_EXCLUSIVE_MESSAGE =
+  "Le rôle consultation terrain est exclusif : il ne peut être combiné à aucun autre rôle.";
+const CONSULTATION_CONVERSION_MESSAGE =
+  "Un compte existant ne peut pas être converti vers ou depuis le rôle consultation terrain : créez un nouveau compte.";
+
+/** Refuse un second compte consultation ACTIF sur le site (`excludeId` : le compte modifié). Lecture seule. */
+function assertNoOtherActiveConsultation(db: Db, siteId: number, excludeId?: number): void {
+  const other = db.prepare(
+    'SELECT 1 FROM t_users WHERE role = ? AND statut_actif = 1 AND site_id = ? AND id_user IS NOT ? LIMIT 1'
+  ).get(CONSULTATION_ROLE, siteId, excludeId ?? null);
+  if (other) throw new Error(CONSULTATION_EXISTS_MESSAGE);
+}
+
+/**
+ * Colonnes à ajouter aux payloads outbox PARTIELS (désactivation, reset de mot de passe) d'un compte
+ * consultation : le trigger cloud 0024 est BEFORE INSERT et s'évalue sur la ligne proposée par l'upsert,
+ * même si le compte existe déjà ; sans site_id l'envoi serait refusé (23514). Objet vide pour tout autre rôle.
+ */
+function consultationPayloadScope(role: string, siteId: number | null | undefined): { site_id?: number | null; centre_id?: null } {
+  return role === CONSULTATION_ROLE ? { site_id: siteId ?? null, centre_id: null } : {};
+}
+
 export function seedUserFromCloud(userData: {
   login: string;
   password_hash: string;
@@ -185,6 +214,13 @@ export async function authenticateUser(login: string, password: string): Promise
 
   const valid = verifyPassword(password, user.password_hash);
   if (!valid) return null;
+
+  // Compte consultation terrain : téléphone uniquement. Refus APRÈS vérification du mot de passe et
+  // AVANT toute écriture (last_login, présence, journal) ; l'appelant (auth:login) ne démarre alors ni
+  // session ni heartbeat. L'erreur levée n'est pas comptée par l'anti-bruteforce (mot de passe correct).
+  if (user.role === CONSULTATION_ROLE) {
+    throw new Error('COMPTE_TELEPHONE_UNIQUEMENT');
+  }
 
   // VERIFICATION SITE ACTIF ET LICENCE
   if (user.role !== 'SUPER ADMIN' && user.site_id) {
@@ -324,6 +360,10 @@ export function createUser(data: Record<string, unknown>, caller: { id_user: num
   // (résolu plus bas, une fois le rôle principal connu).
   let targetSiteId: number | null | undefined = (creator.role === 'ADMINISTRATEUR_SITE' || creator.role === 'ADMIN_CENTRE') ? creator.site_id : null;
   let targetCentreId: number | null | undefined = creator.role === 'ADMIN_CENTRE' ? creator.centre_id : (data.centre_id ? Number(data.centre_id) : null);
+  // Compte consultation terrain : jamais rattaché à un centre (tout centre_id reçu est ignoré).
+  const wantsConsultation = data.role === CONSULTATION_ROLE
+    || (Array.isArray(data.roles) && data.roles.includes(CONSULTATION_ROLE));
+  if (wantsConsultation) targetCentreId = null;
 
   if (creator.role === 'ADMINISTRATEUR_SITE' && targetCentreId) {
     const centre = db.prepare('SELECT site_id FROM t_centres WHERE id = ?').get(targetCentreId) as { site_id?: number } | undefined;
@@ -354,6 +394,9 @@ export function createUser(data: Record<string, unknown>, caller: { id_user: num
   if (hasSuperAdminAsSecondary(inputRoles, primaryRole)) {
     throw new Error(SUPER_ADMIN_SECONDARY_MESSAGE);
   }
+  if (wantsConsultation && [...inputRoles, primaryRole].some(r => r !== CONSULTATION_ROLE)) {
+    throw new Error(CONSULTATION_EXCLUSIVE_MESSAGE);
+  }
 
   // Site d'un compte créé par un SUPER ADMIN : un compte dont TOUS les rôles sont SUPER ADMIN n'est
   // rattaché à aucun site (NULL) ; sinon un site existant est obligatoire. L'ancien repli `|| 1`
@@ -374,13 +417,18 @@ export function createUser(data: Record<string, unknown>, caller: { id_user: num
       const rawSite = data.site_id;
       const siteId = rawSite === undefined || rawSite === null || rawSite === '' ? centre?.site_id : Number(rawSite);
       if (!Number.isInteger(siteId) || (siteId as number) <= 0 || !db.prepare('SELECT 1 FROM t_sites WHERE id = ?').get(siteId)) {
-        throw new Error("Un site existant est obligatoire pour ce rôle : sélectionnez un site dans la barre latérale ou choisissez un centre.");
+        throw new Error(wantsConsultation
+          ? "Un site existant est obligatoire pour ce rôle : sélectionnez un site dans la barre latérale."
+          : "Un site existant est obligatoire pour ce rôle : sélectionnez un site dans la barre latérale ou choisissez un centre.");
       }
       if (centre && centre.site_id !== siteId) {
         throw new Error("Ce centre n'appartient pas au site sélectionné.");
       }
       targetSiteId = siteId as number;
     }
+  }
+  if (wantsConsultation && !targetSiteId) {
+    throw new Error("Un site existant est obligatoire pour ce rôle.");
   }
 
   // LOT 1b (P2-2) : login normalisé (trim + NFC) et obligatoire.
@@ -423,6 +471,13 @@ export function createUser(data: Record<string, unknown>, caller: { id_user: num
         throw new Error(LOGIN_TAKEN_MESSAGE);
       }
     }
+    // La réutilisation d'une ligne supprimée (-1) est une conversion côté cloud (l'ancienne ligne et
+    // ses rôles peuvent encore y exister) : refusée si elle traverse la frontière consultation.
+    if (existing && userHoldsRole(db, existing.id_user, CONSULTATION_ROLE) !== wantsConsultation) {
+      throw new Error(LOGIN_TAKEN_MESSAGE);
+    }
+    // Unicité vérifiée dans la transaction d'écriture.
+    if (wantsConsultation) assertNoOtherActiveConsultation(db, targetSiteId as number, existing?.id_user);
 
     const outboxItems: Array<{ id: string; table: string; operation: 'INSERT' | 'UPDATE' | 'DELETE'; payload: Record<string, unknown> }> = [];
 
@@ -719,7 +774,14 @@ export function updateUser(id: number, data: Record<string, unknown>, creator?: 
   const db = getDatabase()!;
 
   assertTargetNotDeleted(db, id);
-  const targetRow = db.prepare('SELECT site_id, centre_id, role, login FROM t_users WHERE id_user = ?').get(id) as { site_id?: number; centre_id?: number | null; role?: string; login?: string } | undefined;
+  const targetRow = db.prepare('SELECT site_id, centre_id, role, login, statut_actif FROM t_users WHERE id_user = ?').get(id) as { site_id?: number; centre_id?: number | null; role?: string; login?: string; statut_actif?: number } | undefined;
+  const targetIsConsultation = userHoldsRole(db, id, CONSULTATION_ROLE);
+
+  // Compte consultation : géré (mot de passe compris) par SUPER ADMIN ou ADMINISTRATEUR_SITE seulement,
+  // d'après le rôle ACTIF de la session (le site de l'appelant est contrôlé juste après).
+  if (creator && targetIsConsultation && !['SUPER ADMIN', 'ADMINISTRATEUR_SITE'].includes(creator.role)) {
+    throw new Error(FORBIDDEN_TARGET_MESSAGE);
+  }
 
   // LOT 1b (P2-3) : password_hash n'est JAMAIS accepté de l'extérieur — seul le hash calculé ici
   // à partir de data.password (hashPassword) est posé. Aucun appelant interne ne le fournit
@@ -837,6 +899,31 @@ export function updateUser(id: number, data: Record<string, unknown>, creator?: 
     if (hasSuperAdminAsSecondary(finalRoles, finalPrimary)
         && !hasSuperAdminAsSecondary(getUserRoles(id), targetRow?.role)) {
       throw new Error(SUPER_ADMIN_SECONDARY_MESSAGE);
+    }
+  }
+
+  // Consultation terrain : ni conversion, ni second rôle, ni centre ; unicité par site à la
+  // réactivation ou au changement de site. Lectures seules, avant toute écriture.
+  {
+    const requestedRoles = [...(inputRoles ?? []), ...(typeof data.role === 'string' && data.role ? [data.role] : [])];
+    if (!targetIsConsultation) {
+      if (requestedRoles.includes(CONSULTATION_ROLE)) throw new Error(CONSULTATION_CONVERSION_MESSAGE);
+    } else {
+      if (requestedRoles.some(r => r !== CONSULTATION_ROLE)) {
+        throw new Error(requestedRoles.includes(CONSULTATION_ROLE) ? CONSULTATION_EXCLUSIVE_MESSAGE : CONSULTATION_CONVERSION_MESSAGE);
+      }
+      if (data.centre_id !== undefined) {
+        if (data.centre_id !== null && data.centre_id !== '' && data.centre_id !== 0) {
+          throw new Error("Le compte consultation terrain n'est rattaché à aucun centre.");
+        }
+        data.centre_id = null;
+      }
+      const finalStatut = data.statut_actif ?? targetRow?.statut_actif;
+      const finalSite = data.site_id !== undefined ? Number(data.site_id) : targetRow?.site_id;
+      if (finalStatut === 1 && (targetRow?.statut_actif !== 1 || finalSite !== targetRow?.site_id)) {
+        if (!finalSite) throw new Error("Un site existant est obligatoire pour ce rôle.");
+        assertNoOtherActiveConsultation(db, finalSite, id);
+      }
     }
   }
 
@@ -1070,7 +1157,7 @@ export function deleteUser(id: number, creator?: UserCaller) {
   assertDeactivationAllowed(id, creator);
 
   // Trace d'audit
-  const user = db.prepare('SELECT sync_id, login, password_hash, role FROM t_users WHERE id_user = ?').get(id) as { sync_id: string; login: string; password_hash: string; role: string } | undefined;
+  const user = db.prepare('SELECT sync_id, login, password_hash, role, site_id FROM t_users WHERE id_user = ?').get(id) as { sync_id: string; login: string; password_hash: string; role: string; site_id: number | null } | undefined;
   if (user) {
     insertAuditLog(
       creator?.login || 'ADMIN',
@@ -1094,6 +1181,7 @@ export function deleteUser(id: number, creator?: UserCaller) {
       login: user.login,
       password_hash: user.password_hash,
       role: user.role,
+      ...consultationPayloadScope(user.role, user.site_id),
       statut_actif: 0,
       updated_at: new Date().toISOString()
     });
@@ -1151,7 +1239,7 @@ export function hardDeleteUser(id: number, creator?: UserCaller): { changes: num
   // LOT 1 : pas d'auto-suppression, pas de retrait du dernier administrateur de site.
   assertDeactivationAllowed(id, creator);
 
-  const user = db.prepare('SELECT sync_id, login, password_hash, role FROM t_users WHERE id_user = ?').get(id) as { sync_id: string | null; login: string; password_hash: string; role: string } | undefined;
+  const user = db.prepare('SELECT sync_id, login, password_hash, role, site_id FROM t_users WHERE id_user = ?').get(id) as { sync_id: string | null; login: string; password_hash: string; role: string; site_id: number | null } | undefined;
   if (!user) return { changes: 0, outcome: 'deleted' as HardDeleteOutcome };
   const userSyncId = user.sync_id;
 
@@ -1192,6 +1280,7 @@ export function hardDeleteUser(id: number, creator?: UserCaller): { changes: num
           login: user.login,
           password_hash: user.password_hash,
           role: user.role,
+          ...consultationPayloadScope(user.role, user.site_id),
           statut_actif: 0,
           updated_at: new Date().toISOString()
         });
@@ -1336,6 +1425,7 @@ export function resetAgentPassword(targetUserId: number, caller: { id_user: numb
       login: target.login,
       password_hash: hash,
       role: target.role,
+      ...consultationPayloadScope(target.role, target.site_id),
       updated_at: new Date().toISOString()
     });
     if (networkMonitor.getState() === 'ONLINE') {
@@ -1356,6 +1446,10 @@ export function updateSelfProfile(userId: number, data: { nom_user?: string; pre
 
   if (user.role === 'SUPER ADMIN') {
     throw new Error("La modification autonome du compte Super Admin est désactivée.");
+  }
+  // Compte partagé : aucun agent ne doit pouvoir en changer le mot de passe ou le profil.
+  if (userHoldsRole(db, userId, CONSULTATION_ROLE)) {
+    throw new Error("La modification autonome du compte consultation terrain est désactivée.");
   }
 
   const updateData: Record<string, unknown> = {};

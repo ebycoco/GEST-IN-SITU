@@ -325,6 +325,18 @@ présente mise en place — voir limitation ci-dessous.
   (recherche, remise, vue d'ensemble) le renvoient avant toute lecture ou écriture de carte
   (aucune n'est modifiée). Aucune table, politique, index ni droit `anon`. **Dépend de 0020.**
   Test : `supabase/tests/0023_mobile_controle_licence.test.sql`. Détails : section « 0023 ».
+- **`0024_consultation_terrain.sql`** — rôle `AGENT_CONSULTATION_TERRAIN` (téléphone, lecture
+  seule, recherche sur TOUS les sites : exception validée au cloisonnement). Contraintes de
+  rôle à 10 valeurs, attribuable par ADMINISTRATEUR_SITE (et SUPER ADMIN), un seul compte
+  ACTIF par site (index unique partiel), rôle exclusif et `centre_id` NULL (déclencheurs),
+  journal `t_mobile_consultations` (RLS sans politique), `t_users` fermée en REST à ce rôle
+  (politique RESTRICTIVE `r24_t_users_consultation`), fonctions `fn_mobile_localiser_carte`
+  et `fn_mobile_fiche_consultation`. **Dépend de 0011, 0013, 0016, 0020, 0023.**
+  **0017 ne doit plus être rejouée après 0024.** Test :
+  `supabase/tests/0024_consultation_terrain.test.sql`. Détails : section « 0024 / 0025 ».
+- **`0025_index_consultation.sql`** — 2 index d'expression sur `t_cartes` pour les deux modes
+  de recherche de 0024 (`upper(noms)`, chiffres de `contact`). `CREATE INDEX CONCURRENTLY`,
+  une instruction par exécution, hors transaction. Détails : section « 0024 / 0025 ».
 - **`dev_align_rls_prod.sql`** — **DEV UNIQUEMENT, NE PAS APPLIQUER EN PROD**, hors
   numérotation : aligne la RLS du dev sur l'état réel de la prod (politiques
   `allow_all_operations_*`), pour des essais représentatifs. Déjà appliqué sur le dev le
@@ -1452,6 +1464,108 @@ REVOKE ALL ON FUNCTION public.fn_mobile_operateur() FROM PUBLIC, anon, authentic
 DROP FUNCTION IF EXISTS public.fn_mobile_controle_site(JSONB, TIMESTAMPTZ);
 COMMIT;
 ```
+
+## 0024 / 0025 : rôle AGENT_CONSULTATION_TERRAIN (consultation téléphone, tous sites)
+
+**État** : **Dev : 0024 appliquée le 2026-12-07** (`apply_migration`, corps du fichier à
+partir de `SET LOCAL lock_timeout`), test `0024` **33/33** (bloc annulé, aucun résidu
+vérifié : 0 carte / compte / site `ZZ%`, journal vide). **0025 appliquée sur le dev le
+2026-12-07** (`execute_sql`, une instruction par appel), 2 index `indisvalid = true`.
+**Production : NON appliquées.**
+
+**Ordre en production (impératif)** :
+1. 0024 en production **AVANT** toute version poste capable de créer ce compte (sinon le
+   poste envoie une ligne `t_users` refusée par l'ancienne contrainte à 9 rôles).
+2. 0025 (index), une instruction par exécution, quand le trafic est calme.
+3. Puis seulement : version poste (création du compte) et site téléphone (écran de
+   consultation).
+4. **Ne plus jamais rejouer 0017** après 0024 (elle remettrait les contraintes à 9 rôles et
+   échouerait dès qu'un compte de consultation existe).
+
+**Application prod** (SQL Editor du projet prod, geste utilisateur) :
+`BEGIN;` + contenu entier de `0024_consultation_terrain.sql` + `COMMIT;` ; la garde du début
+arrête tout (rien n'est changé) si un prérequis manque, si les contraintes ne portent ni les
+9 ni les 10 rôles attendus, ou si un site a déjà plusieurs comptes de consultation actifs.
+Puis, **une à une** (pas de `BEGIN`), les deux instructions `CREATE INDEX CONCURRENTLY` de
+0025. Index `INVALID` après une interruption : `DROP INDEX CONCURRENTLY IF EXISTS ...` puis
+relancer.
+
+**Mesure sur le dev** (jeu synthétique de 150 000 cartes, 2/3 avec un contact, inséré puis
+annulé dans le même bloc ; index créés dans ce bloc puis annulés, avant la vraie 0025) :
+
+| Recherche | Sans index (parcours complet) | Avec les index 0025 |
+|---|---|---|
+| NOM (`upper(noms) = ...`) | 187 ms (Parallel Seq Scan) | 0,13 ms (Index Scan) |
+| TÉLÉPHONE (chiffres de `contact`) | 536 ms (Parallel Seq Scan + `regexp_replace` par ligne) | 0,09 ms (Index Scan) |
+
+Taille mesurée : 1,6 Mo (nom) et 3,1 Mo (téléphone) pour 150 000 cartes. Pour la
+production, mesurer après création :
+`SELECT pg_size_pretty(pg_relation_size('public.idx_cartes_noms_upper')), pg_size_pretty(pg_relation_size('public.idx_cartes_contact_chiffres'));`
+et comparer à la limite de 0,5 Go de l'offre gratuite (voir 0021).
+
+**Contrôle après application (lecture seule)** — toutes les lignes doivent valoir `true` :
+
+```sql
+SELECT 'contraintes a 10 roles, validees' AS verif,
+       (SELECT count(*) FROM pg_constraint
+         WHERE conname IN ('t_users_role_check','t_user_roles_role_check') AND convalidated
+           AND pg_get_constraintdef(oid) LIKE '%AGENT_CONSULTATION_TERRAIN%') = 2 AS ok
+UNION ALL
+SELECT 'un compte actif par site (index unique)',
+       to_regclass('public.ux_t_users_consultation_site_actif') IS NOT NULL
+UNION ALL
+SELECT 'exclusivite (2 declencheurs)',
+       (SELECT count(*) FROM pg_trigger
+         WHERE tgname IN ('trg_t_users_x24_consultation','trg_t_user_roles_x24_consultation')) = 2
+UNION ALL
+SELECT 't_users fermee au role (r24)',
+       EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 't_users'
+                AND policyname = 'r24_t_users_consultation' AND permissive = 'RESTRICTIVE')
+UNION ALL
+SELECT 'journal : RLS, aucune politique, aucun droit',
+       (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.t_mobile_consultations'::regclass)
+       AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 't_mobile_consultations')
+       AND NOT has_table_privilege('authenticated','public.t_mobile_consultations','SELECT')
+       AND NOT has_table_privilege('anon','public.t_mobile_consultations','SELECT')
+UNION ALL
+SELECT '2 fonctions : authenticated oui, anon non ; aides fermees',
+       has_function_privilege('authenticated','public.fn_mobile_localiser_carte(text, text, text)','EXECUTE')
+       AND has_function_privilege('authenticated','public.fn_mobile_fiche_consultation(text)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_localiser_carte(text, text, text)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_mobile_fiche_consultation(text)','EXECUTE')
+       AND NOT has_function_privilege('authenticated','public.fn_mobile_consultant()','EXECUTE')
+UNION ALL
+SELECT 'index 0025 valides',
+       (SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE c.relname IN ('idx_cartes_noms_upper','idx_cartes_contact_chiffres') AND i.indisvalid) = 2;
+```
+
+**Purge manuelle du journal (90 jours, décision Q7)** — aucune tâche automatique ; à lancer
+à la main (SQL Editor), par exemple une fois par mois :
+
+```sql
+DELETE FROM public.t_mobile_consultations WHERE created_at < now() - interval '90 days';
+```
+
+Lecture du journal (service_role / SQL Editor seulement, la table est fermée en REST) :
+
+```sql
+SELECT created_at, login, site_id, action, mode, terme, sync_id_carte, nb_resultats
+  FROM public.t_mobile_consultations ORDER BY created_at DESC LIMIT 100;
+```
+
+**Retour arrière** : 0025 d'abord (une instruction par exécution) :
+`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cartes_noms_upper;` puis
+`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cartes_contact_chiffres;`. Puis 0024 : bloc
+« Retour arrière » de l'en-tête de `0024_consultation_terrain.sql` (désactiver ou supprimer
+d'abord tout compte `AGENT_CONSULTATION_TERRAIN`, sinon la contrainte à 9 rôles échoue ;
+le journal `t_mobile_consultations` est conservé sauf décision explicite).
+
+**Limites connues** : un `contact` contenant deux numéros n'est pas trouvé par la recherche
+téléphone (égalité sur tous les chiffres) ; la fiche n'est pas limitée en nombre (seule la
+recherche l'est : 60 / 10 min) ; le rôle garde la lecture REST des tables de son site déjà
+ouvertes aux autres rôles (`t_logs`, `t_user_roles`, `t_centres`, `t_sites`,
+`t_user_presence`) — seule `t_users` est fermée (Q10).
 
 ## 0007 : procédures manuelles (période transitoire)
 

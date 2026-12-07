@@ -311,6 +311,14 @@ export default function LoginPage() {
           isAlert: true,
           isDanger: true
         });
+      } else if (error?.message?.includes('COMPTE_TELEPHONE_UNIQUEMENT')) {
+        await confirmService.confirm({
+          title: 'Compte téléphone',
+          message: "Ce compte s'utilise uniquement sur l'application téléphone.",
+          isAlert: true,
+          isDanger: true
+        });
+        setPassword('');
       } else if (error?.message?.includes('TROP_DE_TENTATIVES')) {
         // Verrou anti-bruteforce du handler auth:login (5 échecs / 5 min -> verrou 5 min).
         // Le message utile suit le préfixe "TROP_DE_TENTATIVES:" ; Electron peut le précéder de

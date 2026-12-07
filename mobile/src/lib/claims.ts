@@ -3,6 +3,11 @@
 // relit t_users a chaque appel, 0020). Aucune verification de signature ici.
 
 export const ROLE_V1 = 'OPERATEUR_VERIFICATION';
+/** Compte partage de localisation, lecture seule (migration 0024). Role exclusif. */
+export const ROLE_CONSULTATION = 'AGENT_CONSULTATION_TERRAIN';
+
+/** Parcours ouvert par le jeton : retrait (v1) ou localisation seule. */
+export type Profil = 'verification' | 'consultation';
 
 export interface GisClaims {
   syncId: string;
@@ -55,4 +60,18 @@ export function readGisClaims(jwt: string): GisClaims | null {
 /** v1 (Q3) : OPERATEUR_VERIFICATION parmi les roles du jeton, et un site. */
 export function isAllowedV1(c: GisClaims | null): c is GisClaims {
   return c !== null && c.siteId !== null && c.roles.includes(ROLE_V1);
+}
+
+/**
+ * Consultation : un site et AUCUN autre role dans le jeton (meme regle que
+ * fn_mobile_consultant, 0024, qui repond 42501 sinon).
+ */
+export function isConsultation(c: GisClaims | null): c is GisClaims {
+  return c !== null && c.siteId !== null && c.roles.length > 0 && c.roles.every((r) => r === ROLE_CONSULTATION);
+}
+
+/** Profil du jeton, ou null : acces refuse a l'application telephone. */
+export function profilDe(c: GisClaims | null): Profil | null {
+  if (isAllowedV1(c)) return 'verification';
+  return isConsultation(c) ? 'consultation' : null;
 }
