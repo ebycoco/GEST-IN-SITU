@@ -1052,9 +1052,14 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       if ('num_secu' in champsDataMasked) {
         champsDataMasked.num_secu = maskSensitiveField('num_secu', data.num_secu);
       }
-      if ('contact' in champsDataMasked) {
-        champsDataMasked.contact = maskSensitiveField('contact', data.contact);
+      for (const champTel of ['contact', 'num_retirant', 'contact_retirant']) {
+        if (champTel in champsDataMasked) {
+          champsDataMasked[champTel] = maskSensitiveField('contact', data[champTel]);
+        }
       }
+      // updateCarte() ajoute à `data` les clés anti-doublon, qui contiennent le contact en clair.
+      delete champsDataMasked.cle_doublon;
+      delete champsDataMasked.cle_doublon_flex;
       logAudit(
         userLogin,
         'CARTE_MODIFICATION',
