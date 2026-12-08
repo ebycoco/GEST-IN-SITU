@@ -55,7 +55,8 @@
 -- (apply_migration « 0026_consultation_date_naissance », corps du fichier a
 -- partir de « SET LOCAL lock_timeout ») ; md5 de prosrc = fichier ; tests 0026
 -- 14/14 et 0024 52/52.
--- Production itvyayakwgzvfqvdrgyv : NON appliquee. Voir README, « 0026 ».
+-- Production itvyayakwgzvfqvdrgyv : appliquee le 2026-12-08, md5 de prosrc =
+-- fichier. Voir README, « 0026 ».
 -- Test : supabase/tests/0026_consultation_date_naissance.test.sql
 -- ============================================================
 

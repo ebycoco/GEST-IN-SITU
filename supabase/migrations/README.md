@@ -1657,8 +1657,17 @@ ouvertes aux autres rôles (`t_logs`, `t_user_roles`, `t_centres`, `t_sites`,
 « 0026_consultation_date_naissance », corps du fichier à partir de `SET LOCAL lock_timeout`) :
 md5 de `prosrc` = fichier (`2c5421fdb7f59a912c521b5cd37f38cb`), une seule signature,
 propriétaire et droits identiques à avant ; test `0026` **14/14**, test `0024` **52/52** (blocs
-annulés, aucun résidu : compteurs revenus à leurs valeurs de départ). Appel par l'API REST
-(PostgREST) non testé. **Production : NON appliquée.**
+annulés, aucun résidu : compteurs revenus à leurs valeurs de départ). API REST du dev : appel à
+3 et à 4 paramètres bien résolu (`42501` pour un visiteur anonyme, sans ambiguïté).
+
+**Production : appliquée le 2026-12-08** (`apply_migration`). Avant : logique de la fonction en
+place identique au fichier 0024 (écart seulement dans les commentaires et espaces). Après : une
+seule signature, md5 de `prosrc` = fichier, `SECURITY DEFINER`, propriétaire `postgres`,
+exécutable par `authenticated` et pas par `anon` ; API REST à 3 et 4 paramètres bien résolue.
+Test SQL non rejoué en production (il crée des données de test). **Site téléphone republié le même
+jour** (`gis-verification-prod`, JS `index-CkJzmpLG.js`, `connect-src` prod) : champ date
+facultatif, conseil « Essayez sans la date de naissance », signature sur la connexion.
+Recherche réelle avec un compte de consultation : non essayée.
 
 `fn_mobile_localiser_carte(p_nom, p_prenoms, p_tel, p_ddn DATE DEFAULT NULL)` : nom (≥ 2) et
 prénoms (≥ 3) restent obligatoires ; avec `p_ddn`, égalité exacte sur `date_naissance` (essai
