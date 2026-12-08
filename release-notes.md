@@ -1,4 +1,6 @@
-# GEST-IN-SITU — Prochaine version (non publiée)
+# GEST-IN-SITU — Release v2.29.0
+
+*Date : 2026-12-08*
 
 ## 🚨 Sécurité
 
@@ -14,3 +16,9 @@
 ## 🛠️ Corrections & Fiabilité
 
 - **Mise à jour de la base sur les postes : contrôle de l'espace disque et nettoyage des anciennes sauvegardes.** Avant une mise à jour lourde de la base (sauvegarde complète préalable), l'application vérifie qu'il reste assez de place (deux fois la taille de la base et de son journal, plus 200 Mo). S'il en manque, rien n'est écrit, la base reste intacte et un message clair s'affiche (« Espace disque insuffisant pour mettre à jour la base : libérez au moins X Go puis relancez l'application ») au lieu d'un passage en restauration qui aurait rempli encore plus le disque. Par ailleurs, seules les 2 sauvegardes de mise à jour les plus récentes sont désormais conservées (dossier `backups_migrations`) ; les plus anciennes sont supprimées en arrière-plan, y compris sur les postes déjà à jour. Les sauvegardes de restauration et les sauvegardes manuelles ou journalières ne sont pas touchées.
+
+## ℹ️ À savoir (administrateurs)
+
+- **Migration de base locale V74** : `SCHEMA_VERSION` passe de 73 à 74 (ajout du rôle `AGENT_CONSULTATION_TERRAIN` aux rôles autorisés des comptes ; aucun rôle existant retiré, aucune donnée de carte touchée ; sauvegarde complète avant migration).
+- **Côté serveur** : cette version suppose les migrations Supabase `0024` et `0025`, **appliquées en production le 2026-12-08** (ainsi que `0023`, déjà en production).
+- **Site téléphone** : hébergé à part, non inclus dans le paquet Windows ; version de production republiée le 2026-12-08.
