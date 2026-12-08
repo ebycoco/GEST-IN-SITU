@@ -208,8 +208,10 @@
 -- garde + sections 8 a 11 ; sections 1 a 7 inchangees depuis le 2026-12-07) ;
 -- md5 de prosrc des 12 fonctions de ce fichier = fichier ; test 52/52 ;
 -- voir README, section « 0024 / 0025 ».
--- Production itvyayakwgzvfqvdrgyv : NON appliquee. Doit l'etre AVANT toute
--- version poste capable de creer ce compte.
+-- Production itvyayakwgzvfqvdrgyv : appliquee le 2026-12-08 (apply_migration
+-- « 0024_consultation_terrain », corps a partir de « SET LOCAL lock_timeout »,
+-- version 3A / 2A complete), AVANT toute version poste capable de creer ce
+-- compte ; controle du README : 9/9 lignes a true.
 -- Test : supabase/tests/0024_consultation_terrain.test.sql
 -- Index (EXPLAIN) : 0025_index_consultation.sql (hors transaction).
 -- ============================================================

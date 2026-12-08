@@ -40,7 +40,9 @@
 --
 -- Application : dev ajadkziqaskadlzboeqo : appliquee le 2026-12-07 (execute_sql,
 -- une instruction par appel), 2 index valides ; EXPLAIN : README, « 0024 / 0025 ».
--- Production itvyayakwgzvfqvdrgyv : NON appliquee.
+-- Production itvyayakwgzvfqvdrgyv : appliquee le 2026-12-08 (execute_sql, une
+-- instruction par appel), 2 index valides : 1944 kB (nom) + 3832 kB (telephone),
+-- base 288 MB apres creation.
 -- ============================================================
 
 -- 1. Mode NOM (une instruction par execution) :

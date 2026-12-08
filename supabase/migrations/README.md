@@ -1483,7 +1483,13 @@ sections 1 à 7 sont inchangées depuis le 2026-12-07 ; plus un alignement des c
 de `fn_mobile_consultant`, dont le corps sur le dev différait du fichier par 2 commentaires) :
 md5 de `prosrc` des 12 fonctions du fichier = fichier ; test `0024` **52/52** (bloc annulé,
 aucun résidu : 0 compte / site / carte `zz`, journal vide, `t_login_attempts` inchangée).
-**Production : NON appliquées.**
+**Production : 0024 et 0025 appliquées le 2026-12-08.** Contrôles préalables (lecture seule) :
+0018 en place (`c_purge_satur`), 0023 en place, 0024 absente, base 282 MB / 222 510 cartes.
+0024 par `apply_migration` « 0024_consultation_terrain » (corps du fichier à partir de
+`SET LOCAL lock_timeout`, version 3A / 2A complète) ; 0025 par `execute_sql`, une instruction
+par appel. Contrôle après application (requête ci-dessous) : **9/9 lignes à `true`** ; index
+1944 kB (nom) + 3832 kB (téléphone), base 288 MB. Le test SQL 0024 n'est **pas** rejoué en
+production (il crée des comptes et des cartes de test).
 
 **Ajouts du 2026-12-08** :
 
