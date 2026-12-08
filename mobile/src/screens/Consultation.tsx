@@ -3,6 +3,7 @@
 import type { FormEvent } from 'react';
 import { MSG_CONSULTATION, type Message } from '../lib/codes';
 import {
+  AIDE_SAISIE_NOM,
   ALERTES,
   criteresLocalisation,
   dateRetrait,
@@ -27,6 +28,8 @@ export function EcranLocaliser(props: {
 }) {
   const { form, setForm } = props;
   const pret = criteresLocalisation(form) !== null;
+  // Aide du mode NOM visible seulement tant que le bouton est grise faute de saisie suffisante.
+  const aideNom = form.onglet === 'NOM' && !pret;
 
   function soumettre(e: FormEvent) {
     e.preventDefault();
@@ -48,6 +51,7 @@ export function EcranLocaliser(props: {
         placeholder={exemple}
         value={form[id]}
         onChange={(e) => setForm({ ...form, [id]: e.target.value.toUpperCase() })}
+        aria-describedby={aideNom ? 'c-nom-aide' : undefined}
       />
     </div>
   );
@@ -68,6 +72,7 @@ export function EcranLocaliser(props: {
           <>
             {champTexte('nom', 'Nom', 'Ex : KOFFI', 100)}
             {champTexte('prenoms', 'Prénoms (un seul suffit)', 'Ex : AYA', 150)}
+            {aideNom && <span className="aide" id="c-nom-aide">{AIDE_SAISIE_NOM}</span>}
           </>
         ) : (
           <div className="champ">

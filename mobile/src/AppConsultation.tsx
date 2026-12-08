@@ -5,7 +5,15 @@
 // demontage ou apres un retour : ignorees (compteurs de generation).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ficheConsultation, localiser, type EchecAppel } from './lib/api';
-import { messageFinSession, messageRetrait, messageTropDeRecherches, MSG_CONSULTATION, type Message } from './lib/codes';
+import {
+  messageFinSession,
+  messageQuotaJour,
+  messageRetrait,
+  messageTropDeFiches,
+  messageTropDeRecherches,
+  MSG_CONSULTATION,
+  type Message,
+} from './lib/codes';
 import {
   criteresLocalisation,
   FORM_LOCALISATION_VIDE,
@@ -73,6 +81,7 @@ export function AppConsultation(props: {
     const d = r.data;
     const fin = messageFinSession(d.code);
     if (fin) return props.onDeconnexion(fin);
+    if (d.code === 'QUOTA_JOUR_ATTEINT') return setMessage(messageQuotaJour(d.reessayerApresS));
     if (d.code === 'TROP_DE_RECHERCHES') return setMessage(messageTropDeRecherches(d.reessayerApresS));
     if (d.code === 'PARAMETRES_INVALIDES') return setMessage(MSG_CONSULTATION.parametres);
     if (d.code !== 'OK') return setMessage(MSG_CONSULTATION.serveur);
@@ -101,6 +110,8 @@ export function AppConsultation(props: {
     const fin = messageFinSession(r.data.code);
     if (fin) return props.onDeconnexion(fin);
     if (r.data.code === 'INTROUVABLE') return setAvisFiche(MSG_CONSULTATION.ficheIntrouvable);
+    // Plafond de fiches : la fiche deja affichee (donnees de la liste) est conservee telle quelle.
+    if (r.data.code === 'TROP_DE_FICHES') return setAvisFiche(messageTropDeFiches(r.data.reessayerApresS));
     const lue = r.data.carte;
     if (!lue) return setAvisFiche(MSG_CONSULTATION.ficheNonActualisee);
     setFiche(lue);

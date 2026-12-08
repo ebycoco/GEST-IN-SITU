@@ -38,7 +38,7 @@ export interface ReponseLocalisation {
   code: string;
   inversion: boolean;
   tronque: boolean;
-  /** TROP_DE_RECHERCHES seulement. */
+  /** TROP_DE_RECHERCHES et QUOTA_JOUR_ATTEINT seulement (CODES_ATTENTE_LISTE). */
   reessayerApresS: number | null;
   resultats: CarteConsultee[];
 }
@@ -46,7 +46,18 @@ export interface ReponseLocalisation {
 export interface ReponseFiche {
   code: string;
   carte: CarteConsultee | null;
+  /** TROP_DE_FICHES seulement (CODES_ATTENTE_FICHE). */
+  reessayerApresS: number | null;
 }
+
+/**
+ * Refus de quota (0024) porteurs d'un delai `reessayer_apres_s` (secondes, entier > 0).
+ * Le delai n'est lu QUE pour ces codes : ailleurs il est ignore (null).
+ *   liste : TROP_DE_RECHERCHES (60 / 10 min), QUOTA_JOUR_ATTEINT (300 / jour, Africa/Abidjan) ;
+ *   fiche : TROP_DE_FICHES (100 / heure glissante).
+ */
+export const CODES_ATTENTE_LISTE: readonly string[] = ['TROP_DE_RECHERCHES', 'QUOTA_JOUR_ATTEINT'];
+export const CODES_ATTENTE_FICHE: readonly string[] = ['TROP_DE_FICHES'];
 
 export const MAX_RESULTATS = 20;
 const ILLISIBLE = 'REPONSE_ILLISIBLE';
@@ -93,13 +104,15 @@ function parseCarte(v: unknown): CarteConsultee | null {
 
 const echec = (code: string): ReponseLocalisation => ({ code, inversion: false, tronque: false, reessayerApresS: null, resultats: [] });
 
+/** Delai d'attente valide (nombre fini > 0), sinon null : le message prend alors un delai par defaut. */
+const delai = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+
 export function parseLocalisation(data: unknown): ReponseLocalisation {
   const o = objet(data);
   const code = o ? texte(o['code']) : null;
   if (!o || !code) return echec(ILLISIBLE);
   if (code !== 'OK') {
-    const s = o['reessayer_apres_s'];
-    return { ...echec(code), reessayerApresS: typeof s === 'number' && Number.isFinite(s) && s > 0 ? s : null };
+    return { ...echec(code), reessayerApresS: CODES_ATTENTE_LISTE.includes(code) ? delai(o['reessayer_apres_s']) : null };
   }
   const brut = o['resultats'];
   if (!Array.isArray(brut)) return echec(ILLISIBLE);
@@ -115,10 +128,12 @@ export function parseLocalisation(data: unknown): ReponseLocalisation {
 export function parseFiche(data: unknown): ReponseFiche {
   const o = objet(data);
   const code = o ? texte(o['code']) : null;
-  if (!o || !code) return { code: ILLISIBLE, carte: null };
-  if (code !== 'OK') return { code, carte: null };
+  if (!o || !code) return { code: ILLISIBLE, carte: null, reessayerApresS: null };
+  if (code !== 'OK') {
+    return { code, carte: null, reessayerApresS: CODES_ATTENTE_FICHE.includes(code) ? delai(o['reessayer_apres_s']) : null };
+  }
   const carte = parseCarte(o['carte']);
-  return carte ? { code, carte } : { code: ILLISIBLE, carte: null };
+  return carte ? { code, carte, reessayerApresS: null } : { code: ILLISIBLE, carte: null, reessayerApresS: null };
 }
 
 // ---- Saisie
@@ -142,6 +157,12 @@ export function telNormalise(saisie: string): string {
   return d;
 }
 
+/** Longueurs minimales du mode NOM, apres trim et espaces reduits (= c_min_pre et « >= 2 » de 0024). */
+export const MIN_NOM = 2;
+export const MIN_PRENOMS = 3;
+/** Aide affichee sous les champs du mode NOM tant que « Chercher la carte » est grise. */
+export const AIDE_SAISIE_NOM = `${MIN_NOM} lettres minimum pour le nom, ${MIN_PRENOMS} pour le prénom`;
+
 /** Criteres envoyables, ou null tant que le formulaire est incomplet. */
 export function criteresLocalisation(f: FormLocalisation): CriteresLocalisation | null {
   if (f.onglet === 'TEL') {
@@ -150,7 +171,7 @@ export function criteresLocalisation(f: FormLocalisation): CriteresLocalisation 
   }
   const nom = normalizeName(f.nom);
   const prenoms = normalizeName(f.prenoms);
-  if (nom.length < 2 || prenoms.length < 2 || nom.length > 100 || prenoms.length > 150) return null;
+  if (nom.length < MIN_NOM || prenoms.length < MIN_PRENOMS || nom.length > 100 || prenoms.length > 150) return null;
   return { mode: 'NOM', nom, prenoms };
 }
 

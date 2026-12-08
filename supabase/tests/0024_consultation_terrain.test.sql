@@ -8,6 +8,8 @@
 -- Claims simulees par request.jwt.claims (comme 0020 / 0023) ; droits joues
 -- avec de vrais SET LOCAL ROLE authenticated / anon.
 -- NE JAMAIS EXECUTER EN PROD.
+-- Le cas F4 (quota du jour) exige d'etre lance apres 00:11 heure d'Abidjan
+-- (= UTC) : sinon il est compte en echec avec le motif « relancer ».
 -- ============================================================
 DO $t$
 DECLARE
@@ -16,6 +18,9 @@ DECLARE
   c_ct TEXT; c_ct2 TEXT; c_op TEXT; c_as TEXT; c_ac TEXT; c_mix TEXT;
   n1 BIGINT; n2 BIGINT; n3 BIGINT; nlogs BIGINT; empreinte TEXT; k INT;
   v_hash TEXT;
+  -- ajouts 2026-12-08 (3A, 2A, P2-9)
+  v_c BIGINT; v_d BIGINT; c_ct8 TEXT; c_asb TEXT; c_asx TEXT; c_sa TEXT;
+  v_debut TIMESTAMPTZ; s2 TEXT; s3 TEXT; r3 JSONB; n4 BIGINT;
   v_10 TEXT[] := ARRAY['ADMINISTRATEUR_SITE', 'ADMIN_CENTRE', 'AGENT_CONSULTATION_TERRAIN',
                        'OPERATEUR_APUREMENT', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_LOGISTIQUE',
                        'OPERATEUR_QUALITE', 'OPERATEUR_SAISIE', 'OPERATEUR_VERIFICATION', 'SUPER ADMIN'];
@@ -41,6 +46,17 @@ BEGIN
     ('zz24-u-op','OPERATEUR_VERIFICATION'),
     ('zz24-u-as','ADMINISTRATEUR_SITE'),
     ('zz24-u-ac','ADMIN_CENTRE');
+  -- ajouts 2026-12-08 : site C (quotas), site D (aucun compte), AS du site B
+  INSERT INTO public.t_sites (nom, code, sync_id, is_active, is_permanent, expiry_date)
+  VALUES ('ZZTEST SITE 24C','ZZ24C','zz24-sc',1,false,'2099-12-31 00:00:00+00') RETURNING id INTO v_c;
+  INSERT INTO public.t_sites (nom, code, sync_id, is_active, is_permanent, expiry_date)
+  VALUES ('ZZTEST SITE 24D','ZZ24D','zz24-sd',1,false,'2099-12-31 00:00:00+00') RETURNING id INTO v_d;
+  INSERT INTO public.t_users (login, password_hash, role, statut_actif, site_id, centre_id, sync_id) VALUES
+    ('zztest24_ct8','x','AGENT_CONSULTATION_TERRAIN',1,v_c,NULL,'zz24-u-ct8'),
+    ('zztest24_asb','x','ADMINISTRATEUR_SITE',1,v_b,NULL,'zz24-u-asb');
+  INSERT INTO public.t_user_roles (user_sync_id, role) VALUES
+    ('zz24-u-ct8','AGENT_CONSULTATION_TERRAIN'),
+    ('zz24-u-asb','ADMINISTRATEUR_SITE');
 
   INSERT INTO public.t_cartes (sync_id, noms, prenoms, date_naissance, lieu_naissance, num_secu, contact,
                                rangement, statut, statut_physique, id_site, id_centre)
@@ -98,6 +114,19 @@ BEGIN
   c_mix := jsonb_build_object('role','authenticated','gis_v',1,'gis_sync_id','zz24-u-ct','gis_site_id',v_a,
              'gis_roles',jsonb_build_array('AGENT_CONSULTATION_TERRAIN','OPERATEUR_VERIFICATION'),
              'gis_statut_actif',true)::text;
+  c_ct8 := jsonb_build_object('role','authenticated','gis_v',1,'gis_sync_id','zz24-u-ct8','gis_site_id',v_c,
+             'gis_centre_id',NULL,'gis_roles',jsonb_build_array('AGENT_CONSULTATION_TERRAIN'),
+             'gis_primary_role','AGENT_CONSULTATION_TERRAIN','gis_is_super_admin',false,'gis_statut_actif',true)::text;
+  c_asb := jsonb_build_object('role','authenticated','gis_v',1,'gis_sync_id','zz24-u-asb','gis_site_id',v_b,
+             'gis_centre_id',NULL,'gis_roles',jsonb_build_array('ADMINISTRATEUR_SITE'),
+             'gis_primary_role','ADMINISTRATEUR_SITE','gis_is_super_admin',false,'gis_statut_actif',true)::text;
+  -- AS du site A dont le jeton pretendrait le site B (claim incoherente avec la base)
+  c_asx := jsonb_build_object('role','authenticated','gis_v',1,'gis_sync_id','zz24-u-as','gis_site_id',v_b,
+             'gis_centre_id',NULL,'gis_roles',jsonb_build_array('ADMINISTRATEUR_SITE'),
+             'gis_primary_role','ADMINISTRATEUR_SITE','gis_is_super_admin',false,'gis_statut_actif',true)::text;
+  c_sa  := jsonb_build_object('role','authenticated','gis_v',1,'gis_sync_id','zz24-u-sa-fictif','gis_site_id',NULL,
+             'gis_centre_id',NULL,'gis_roles',jsonb_build_array('SUPER ADMIN'),
+             'gis_primary_role','SUPER ADMIN','gis_is_super_admin',true,'gis_statut_actif',true)::text;
 
   -- ---------- A. Schema : 10 roles, unicite, exclusivite ----------
   tot := tot + 1;
@@ -450,6 +479,295 @@ BEGIN
   PERFORM set_config('request.jwt.claims', '', true);
   tot := tot + 1; b := s = 'as:cree ac:42501';
   IF b THEN nok := nok + 1; END IF; res := res || format('E6 creation REST : ADMINISTRATEUR_SITE oui, ADMIN_CENTRE non : %s (%s)%s', b, s, E'\n');
+
+  -- =====================================================================
+  -- F. Anti-aspiration (3A) : prenoms 3 lettres, fiches / heure, quota du jour
+  --    (compte du site C, journal vide au depart)
+  -- =====================================================================
+  PERFORM set_config('request.jwt.claims', c_ct8, true);
+  r  := public.fn_mobile_localiser_carte('ZZKOFFI', 'JE', NULL);
+  r2 := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEA', NULL);
+  tot := tot + 1; b := r = '{"code":"PARAMETRES_INVALIDES"}'::jsonb
+        AND r2->>'code' = 'OK' AND (r2->>'nb_resultats')::int = 2;
+  IF b THEN nok := nok + 1; END IF; res := res || format('F1 prenoms 2 lettres -> PARAMETRES_INVALIDES, 3 lettres -> OK (2 cartes) : %s (%s / %s)%s', b, r, r2->>'nb_resultats', E'\n');
+
+  -- essai inverse : « vrai nom » dans prenoms + 2 lettres dans nom ne doit rien trouver
+  r  := public.fn_mobile_localiser_carte('JE', 'ZZKOFFI', NULL);
+  r2 := public.fn_mobile_localiser_carte('JEA', 'ZZKOFFI', NULL);
+  tot := tot + 1; b := r->>'code' = 'OK' AND (r->>'nb_resultats')::int = 0 AND NOT (r->>'inversion')::boolean
+        AND r2->>'code' = 'OK' AND (r2->>'nb_resultats')::int = 2 AND (r2->>'inversion')::boolean;
+  IF b THEN nok := nok + 1; END IF; res := res || format('F2 essai inverse ferme si le nom saisi a 2 lettres (0 resultat), ouvert a 3 (inversion, 2 cartes) : %s (%s / %s)%s', b, r->>'nb_resultats', r2->>'nb_resultats', E'\n');
+
+  -- fiches : 1 ancienne (61 min, hors fenetre) + 99 recentes -> la 100e passe, la 101e est refusee
+  INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, sync_id_carte, nb_resultats, created_at)
+  VALUES ('zz24-u-ct8', 'zztest24_ct8', v_c, 'FICHE', 'ANCIENNE', 0, now() - INTERVAL '61 minutes');
+  INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, sync_id_carte, nb_resultats, created_at)
+  SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'FICHE', 'zz24-k1', 1, now() - INTERVAL '30 minutes'
+    FROM generate_series(1, 99);
+  r  := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 100e : OK
+  r2 := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 101e : refusee
+  n3 := (SELECT count(*) FROM public.t_mobile_consultations WHERE user_sync_id = 'zz24-u-ct8' AND action = 'FICHE');
+  tot := tot + 1; b := r->>'code' = 'OK' AND r2->>'code' = 'TROP_DE_FICHES'
+        AND (r2->>'reessayer_apres_s')::int BETWEEN 1700 AND 1801 AND n3 = 101;
+  IF b THEN nok := nok + 1; END IF; res := res || format('F3 100e fiche / heure OK, 101e -> TROP_DE_FICHES (~1800 s), refus non journalise, fiche de 61 min ignoree : %s (%s, %s)%s', b, r2, n3, E'\n');
+
+  -- quota du jour : complete a 299 recherches aujourd'hui (a 00:00 Abidjan, donc hors fenetre 10 min)
+  v_debut := date_trunc('day', now() AT TIME ZONE 'Africa/Abidjan') AT TIME ZONE 'Africa/Abidjan';
+  IF now() < v_debut + INTERVAL '11 minutes' THEN
+    tot := tot + 1;
+    res := res || format('F4 NON JOUE : relancer le test apres 00:11 (Abidjan / UTC)%s', E'\n');
+  ELSE
+    n1 := (SELECT count(*) FROM public.t_mobile_consultations
+            WHERE user_sync_id = 'zz24-u-ct8' AND action = 'RECHERCHE' AND created_at >= v_debut);
+    INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
+    SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'RECHERCHE', 'NOM', 'X | YYY', 0, v_debut
+      FROM generate_series(1, 299 - n1::int);
+    -- veille : ne compte pas
+    INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
+    SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'RECHERCHE', 'NOM', 'VEILLE', 0, v_debut - INTERVAL '1 minute'
+      FROM generate_series(1, 5);
+    r  := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);    -- 300e : OK
+    r2 := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);    -- 301e : refusee
+    n3 := (SELECT count(*) FROM public.t_mobile_consultations
+            WHERE user_sync_id = 'zz24-u-ct8' AND action = 'RECHERCHE' AND created_at >= v_debut);
+    tot := tot + 1; b := r->>'code' = 'OK' AND r2->>'code' = 'QUOTA_JOUR_ATTEINT'
+          AND (r2->>'reessayer_apres_s')::int
+              = GREATEST(1, ceil(extract(epoch FROM (v_debut + INTERVAL '1 day' - now())))::int)
+          AND n3 = 300;
+    IF b THEN nok := nok + 1; END IF; res := res || format('F4 300e recherche du jour OK, 301e -> QUOTA_JOUR_ATTEINT (delai = minuit Abidjan), veille ignoree, refus non journalise : %s (%s, %s)%s', b, r2, n3, E'\n');
+  END IF;
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  -- =====================================================================
+  -- G. Blocage de connexion (2A) : fixe 15 min pour le compte de consultation
+  --    actif, doublement inchange pour les autres, pas d'enumeration
+  -- =====================================================================
+  DELETE FROM public.t_login_attempts
+   WHERE login_key IN (public.fn_login_key('zztest24_ct2'), public.fn_login_key('zztest24_op'),
+                       public.fn_login_key('zztest24_inconnu'), public.fn_login_key('zztest24_ct'),
+                       public.fn_login_key('zztest24_ct6'));
+  s := ''; s2 := ''; s3 := '';
+  FOR k IN 1..5 LOOP
+    s  := s  || public.fn_login_check_and_record('zztest24_ct2', 'reserve')::text || ';';
+    s2 := s2 || public.fn_login_check_and_record('ZZTEST24_OP ', 'reserve')::text || ';';   -- casse / espaces : meme cle
+    s3 := s3 || public.fn_login_check_and_record('zztest24_inconnu', 'reserve')::text || ';';
+  END LOOP;
+  r  := public.fn_login_check_and_record('zztest24_ct2', 'reserve');
+  r2 := public.fn_login_check_and_record('zztest24_op', 'reserve');
+  r3 := public.fn_login_check_and_record('zztest24_inconnu', 'reserve');
+  tot := tot + 1; b := s = s2 AND s2 = s3
+        AND s LIKE '%"lock_on_failure": true, "retry_on_failure_s": 900%'
+        AND r = r2 AND r2 = r3 AND r = '{"allowed": false, "retry_after_s": 900}'::jsonb;
+  IF b THEN nok := nok + 1; END IF; res := res || format('G1 pas d''enumeration : 5 echecs + 1er blocage IDENTIQUES (consultation / autre role / login inconnu), 900 s : %s (%s)%s', b, r, E'\n');
+
+  -- 2e cycle (blocage echu)
+  UPDATE public.t_login_attempts SET bloque_jusqu_a = now() - INTERVAL '1 second'
+   WHERE login_key IN (public.fn_login_key('zztest24_ct2'), public.fn_login_key('zztest24_op'),
+                       public.fn_login_key('zztest24_inconnu'));
+  FOR k IN 1..5 LOOP
+    r  := public.fn_login_check_and_record('zztest24_ct2', 'reserve');
+    r2 := public.fn_login_check_and_record('zztest24_op', 'reserve');
+    r3 := public.fn_login_check_and_record('zztest24_inconnu', 'reserve');
+  END LOOP;
+  tot := tot + 1; b := (r->>'retry_on_failure_s')::int = 900
+        AND (r2->>'retry_on_failure_s')::int = 1800 AND (r3->>'retry_on_failure_s')::int = 1800
+        AND (SELECT bool_and(nb_blocages = 2) AND count(*) = 3 FROM public.t_login_attempts
+              WHERE login_key IN (public.fn_login_key('zztest24_ct2'), public.fn_login_key('zztest24_op'),
+                                  public.fn_login_key('zztest24_inconnu')));
+  IF b THEN nok := nok + 1; END IF; res := res || format('G2 2e blocage : consultation 900 s (fixe), autre role 1800 s, login inconnu 1800 s, nb_blocages = 2 : %s (%s / %s / %s)%s', b, r->>'retry_on_failure_s', r2->>'retry_on_failure_s', r3->>'retry_on_failure_s', E'\n');
+
+  -- 3e cycle
+  UPDATE public.t_login_attempts SET bloque_jusqu_a = now() - INTERVAL '1 second'
+   WHERE login_key IN (public.fn_login_key('zztest24_ct2'), public.fn_login_key('zztest24_op'));
+  FOR k IN 1..5 LOOP
+    r  := public.fn_login_check_and_record('zztest24_ct2', 'reserve');
+    r2 := public.fn_login_check_and_record('zztest24_op', 'reserve');
+  END LOOP;
+  tot := tot + 1; b := (r->>'retry_on_failure_s')::int = 900 AND (r2->>'retry_on_failure_s')::int = 3600
+        AND (SELECT bloque_jusqu_a = now() + INTERVAL '15 minutes' FROM public.t_login_attempts
+              WHERE login_key = public.fn_login_key('zztest24_ct2'));
+  IF b THEN nok := nok + 1; END IF; res := res || format('G3 3e blocage : consultation toujours 900 s, autre role 3600 s : %s%s', b, E'\n');
+
+  -- compte de consultation INACTIF (zztest24_ct, desactive en E6) : regle normale
+  FOR k IN 1..5 LOOP r := public.fn_login_check_and_record('zztest24_ct', 'reserve'); END LOOP;
+  UPDATE public.t_login_attempts SET bloque_jusqu_a = now() - INTERVAL '1 second'
+   WHERE login_key = public.fn_login_key('zztest24_ct');
+  FOR k IN 1..5 LOOP r2 := public.fn_login_check_and_record('zztest24_ct', 'reserve'); END LOOP;
+  tot := tot + 1; b := (r->>'retry_on_failure_s')::int = 900 AND (r2->>'retry_on_failure_s')::int = 1800;
+  IF b THEN nok := nok + 1; END IF; res := res || format('G4 compte de consultation inactif : doublement normal (900 puis 1800 s) : %s%s', b, E'\n');
+
+  -- =====================================================================
+  -- H. Etat / deblocage par l'administrateur (zztest24_ct2, site B, bloque en G3)
+  -- =====================================================================
+  PERFORM set_config('request.jwt.claims', c_asb, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN r := public.fn_consultation_etat_connexion(v_b); s := 'ok'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  tot := tot + 1; b := s = 'ok' AND r->>'code' = 'OK' AND (r->>'bloque')::boolean AND r->>'login' = 'zztest24_ct2'
+        AND r->>'sync_id' = 'zz24-u-ct2' AND (r->>'reessayer_apres_s')::int BETWEEN 1 AND 900
+        AND NOT (r->>'login_partage')::boolean AND (r->>'echecs')::int = 0;
+  IF b THEN nok := nok + 1; END IF; res := res || format('H1 etat lu par l''ADMINISTRATEUR_SITE du site : bloque, delai, login : %s (%s %s)%s', b, s, r, E'\n');
+
+  s := '';
+  FOR r2 IN SELECT x FROM jsonb_array_elements(jsonb_build_array(
+      jsonb_build_object('c', c_as,  'f', 'deb',  's', v_b),     -- AS d'un autre site
+      jsonb_build_object('c', c_asx, 'f', 'deb',  's', v_b),     -- AS de A, jeton pretendant B
+      jsonb_build_object('c', c_ac,  'f', 'deb',  's', v_a),     -- ADMIN_CENTRE de son propre site
+      jsonb_build_object('c', c_ac,  'f', 'etat', 's', v_a),
+      jsonb_build_object('c', c_ct2, 'f', 'deb',  's', v_b),     -- le compte de consultation lui-meme
+      jsonb_build_object('c', c_op,  'f', 'deb',  's', v_a),
+      jsonb_build_object('c', c_mix, 'f', 'etat', 's', v_a))) AS j(x) LOOP
+    PERFORM set_config('request.jwt.claims', r2->>'c', true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    BEGIN
+      IF r2->>'f' = 'deb' THEN r := public.fn_consultation_debloquer((r2->>'s')::bigint);
+      ELSE r := public.fn_consultation_etat_connexion((r2->>'s')::bigint); END IF;
+      s := s || 'execute ';
+    EXCEPTION WHEN others THEN s := s || SQLSTATE || ' '; END;
+    EXECUTE 'RESET ROLE';
+  END LOOP;
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := s = repeat('42501 ', 7)
+        AND (SELECT bloque_jusqu_a > now() FROM public.t_login_attempts WHERE login_key = public.fn_login_key('zztest24_ct2'));
+  IF b THEN nok := nok + 1; END IF; res := res || format('H2 refus 42501 : AS d''un autre site, jeton au site falsifie, ADMIN_CENTRE (2), consultation, operateur, jeton sans role admin ; toujours bloque : %s (%s)%s', b, s, E'\n');
+
+  PERFORM set_config('request.jwt.claims', '{"role":"anon"}', true);
+  EXECUTE 'SET LOCAL ROLE anon';
+  BEGIN r := public.fn_consultation_debloquer(v_b); s := 'execute'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  BEGIN r := public.fn_consultation_etat_connexion(v_b); s := s || ' execute'; EXCEPTION WHEN others THEN s := s || ' ' || SQLSTATE; END;
+  BEGIN PERFORM public.fn_consultation_admin_autorise(v_b); s := s || ' execute'; EXCEPTION WHEN others THEN s := s || ' ' || SQLSTATE; END;
+  BEGIN r := public.fn_login_check_and_record('zztest24_ct2', 'success'); s := s || ' execute'; EXCEPTION WHEN others THEN s := s || ' ' || SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := s = '42501 42501 42501 42501';
+  IF b THEN nok := nok + 1; END IF; res := res || format('H3 anon : deblocage, etat, aide, fn_login_check_and_record -> 42501 : %s (%s)%s', b, s, E'\n');
+
+  PERFORM set_config('request.jwt.claims', c_asb, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN
+    r  := public.fn_consultation_debloquer(v_b);
+    r2 := public.fn_consultation_etat_connexion(v_b);
+    s := 'ok';
+  EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  r3 := public.fn_login_check_and_record('zztest24_ct2', 'reserve');
+  tot := tot + 1; b := s = 'ok' AND r->>'code' = 'OK' AND (r->>'etait_bloque')::boolean AND r->>'sync_id' = 'zz24-u-ct2'
+        AND r2->>'code' = 'OK' AND NOT (r2->>'bloque')::boolean AND (r2->>'echecs')::int = 0
+        AND r3 = '{"allowed": true, "saturation": false, "retry_after_s": 0, "lock_on_failure": false, "retry_on_failure_s": 0}'::jsonb
+        AND (SELECT nb_blocages = 0 AND nb_echecs = 1 FROM public.t_login_attempts WHERE login_key = public.fn_login_key('zztest24_ct2'));
+  IF b THEN nok := nok + 1; END IF; res := res || format('H4 ADMINISTRATEUR_SITE du MEME site : deblocage OK, compteurs remis a zero, connexion de nouveau permise : %s (%s / %s)%s', b, r, r2, E'\n');
+
+  FOR k IN 1..4 LOOP r := public.fn_login_check_and_record('zztest24_ct2', 'reserve'); END LOOP;   -- 5e echec : bloque
+  PERFORM set_config('request.jwt.claims', c_sa, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN r2 := public.fn_consultation_debloquer(v_b); s := 'ok'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := (r->>'lock_on_failure')::boolean AND s = 'ok' AND r2->>'code' = 'OK' AND (r2->>'etait_bloque')::boolean
+        AND NOT EXISTS (SELECT 1 FROM public.t_login_attempts WHERE login_key = public.fn_login_key('zztest24_ct2'));
+  IF b THEN nok := nok + 1; END IF; res := res || format('H5 SUPER ADMIN : deblocage OK (autre site que le sien) : %s (%s %s)%s', b, s, r2, E'\n');
+
+  UPDATE public.t_users SET statut_actif = 0 WHERE sync_id = 'zz24-u-asb';
+  PERFORM set_config('request.jwt.claims', c_asb, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN r := public.fn_consultation_debloquer(v_b); s := 'execute'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  UPDATE public.t_users SET statut_actif = 1 WHERE sync_id = 'zz24-u-asb';
+  tot := tot + 1; b := s = '42501';
+  IF b THEN nok := nok + 1; END IF; res := res || format('H6 ADMINISTRATEUR_SITE desactive en base (jeton encore valide) -> 42501 : %s (%s)%s', b, s, E'\n');
+
+  PERFORM set_config('request.jwt.claims', c_sa, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN r := public.fn_consultation_debloquer(v_d); r2 := public.fn_consultation_etat_connexion(v_d); s := 'ok'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := s = 'ok' AND r = '{"code":"AUCUN_COMPTE"}'::jsonb AND r2 = '{"code":"AUCUN_COMPTE"}'::jsonb;
+  IF b THEN nok := nok + 1; END IF; res := res || format('H7 site sans compte de consultation -> AUCUN_COMPTE : %s (%s)%s', b, s, E'\n');
+
+  -- collision de casse : un operateur porte « ZZTEST24_CT6 » (compte de consultation actif du site A : zztest24_ct6)
+  INSERT INTO public.t_users (login, password_hash, role, statut_actif, site_id, centre_id, sync_id)
+  VALUES ('ZZTEST24_CT6','x','OPERATEUR_SAISIE',1,v_a,v_ca,'zz24-u-col');
+  FOR k IN 1..5 LOOP r := public.fn_login_check_and_record('zztest24_ct6', 'reserve'); END LOOP;
+  UPDATE public.t_login_attempts SET bloque_jusqu_a = now() - INTERVAL '1 second'
+   WHERE login_key = public.fn_login_key('zztest24_ct6');
+  FOR k IN 1..5 LOOP r := public.fn_login_check_and_record('zztest24_ct6', 'reserve'); END LOOP;
+  PERFORM set_config('request.jwt.claims', c_as, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN r2 := public.fn_consultation_debloquer(v_a); r3 := public.fn_consultation_etat_connexion(v_a); s := 'ok'; EXCEPTION WHEN others THEN s := SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := (r->>'retry_on_failure_s')::int = 1800 AND s = 'ok' AND r2 = '{"code":"LOGIN_PARTAGE"}'::jsonb
+        AND (r3->>'login_partage')::boolean AND (r3->>'bloque')::boolean
+        AND EXISTS (SELECT 1 FROM public.t_login_attempts WHERE login_key = public.fn_login_key('zztest24_ct6'));
+  IF b THEN nok := nok + 1; END IF; res := res || format('H8 login partage par casse avec un autre role : doublement normal (1800 s), deblocage AS refuse (LOGIN_PARTAGE), rien efface : %s (%s %s)%s', b, s, r2, E'\n');
+
+  tot := tot + 1; b := has_function_privilege('authenticated','public.fn_consultation_debloquer(bigint)','EXECUTE')
+        AND has_function_privilege('authenticated','public.fn_consultation_etat_connexion(bigint)','EXECUTE')
+        AND has_function_privilege('service_role','public.fn_consultation_debloquer(bigint)','EXECUTE')
+        AND NOT has_function_privilege('anon','public.fn_consultation_debloquer(bigint)','EXECUTE')
+        AND NOT has_function_privilege('anon','public.fn_consultation_etat_connexion(bigint)','EXECUTE')
+        AND NOT has_function_privilege('authenticated','public.fn_consultation_admin_autorise(bigint)','EXECUTE')
+        AND NOT has_function_privilege('anon','public.fn_consultation_admin_autorise(bigint)','EXECUTE')
+        AND NOT has_function_privilege('authenticated','public.fn_login_check_and_record(text, text)','EXECUTE')
+        AND NOT has_function_privilege('anon','public.fn_login_check_and_record(text, text)','EXECUTE')
+        AND has_function_privilege('service_role','public.fn_login_check_and_record(text, text)','EXECUTE')
+        AND (SELECT bool_and(p.prosecdef AND p.proconfig @> ARRAY['search_path=""']) FROM pg_proc p
+              WHERE p.oid IN ('public.fn_consultation_debloquer(bigint)'::regprocedure,
+                              'public.fn_consultation_etat_connexion(bigint)'::regprocedure,
+                              'public.fn_consultation_admin_autorise(bigint)'::regprocedure,
+                              'public.fn_login_check_and_record(text, text)'::regprocedure));
+  IF b THEN nok := nok + 1; END IF; res := res || format('H9 droits : etat / deblocage = authenticated + service_role, jamais anon ; aide fermee ; fn_login_check_and_record service_role seul ; SECURITY DEFINER + search_path vide : %s%s', b, E'\n');
+
+  -- =====================================================================
+  -- I. P2-9 : upsert anon partiel ON CONFLICT (sync_id), comme le poste
+  --    (src/main/sync/upstream.ts:231-234 ; payloads de users.queries.ts)
+  -- =====================================================================
+  PERFORM set_config('request.jwt.claims', '{"role":"anon"}', true);
+  EXECUTE 'SET LOCAL ROLE anon';
+  BEGIN
+    -- desactivation du compte de consultation (payload : sync_id, login, hash, role, site_id, centre_id NULL, statut_actif)
+    INSERT INTO public.t_users (sync_id, login, password_hash, role, site_id, centre_id, statut_actif, updated_at)
+    VALUES ('zz24-u-ct2', 'zztest24_ct2', 'hash-ct2', 'AGENT_CONSULTATION_TERRAIN', v_b, NULL, 0, now())
+    ON CONFLICT (sync_id) DO UPDATE SET login = EXCLUDED.login, password_hash = EXCLUDED.password_hash,
+      role = EXCLUDED.role, site_id = EXCLUDED.site_id, centre_id = EXCLUDED.centre_id,
+      statut_actif = EXCLUDED.statut_actif, updated_at = EXCLUDED.updated_at;
+    s := 'desactive';
+  EXCEPTION WHEN others THEN s := 'desactivation:' || SQLSTATE; END;
+  BEGIN
+    -- reinitialisation du mot de passe (payload sans statut_actif)
+    INSERT INTO public.t_users (sync_id, login, password_hash, role, site_id, centre_id, updated_at)
+    VALUES ('zz24-u-ct2', 'zztest24_ct2', 'hash-reset', 'AGENT_CONSULTATION_TERRAIN', v_b, NULL, now())
+    ON CONFLICT (sync_id) DO UPDATE SET login = EXCLUDED.login, password_hash = EXCLUDED.password_hash,
+      role = EXCLUDED.role, site_id = EXCLUDED.site_id, centre_id = EXCLUDED.centre_id,
+      updated_at = EXCLUDED.updated_at;
+    s := s || ' reinitialise';
+  EXCEPTION WHEN others THEN s := s || ' reinitialisation:' || SQLSTATE; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := s = 'desactive reinitialise'
+        AND (SELECT statut_actif = 0 AND password_hash = 'hash-reset' AND site_id = v_b AND centre_id IS NULL
+                    AND role = 'AGENT_CONSULTATION_TERRAIN'
+               FROM public.t_users WHERE sync_id = 'zz24-u-ct2');
+  IF b THEN nok := nok + 1; END IF; res := res || format('I1 upsert anon ON CONFLICT (sync_id) du compte de consultation : desactivation et reinitialisation acceptees : %s (%s)%s', b, s, E'\n');
+
+  PERFORM set_config('request.jwt.claims', '{"role":"anon"}', true);
+  EXECUTE 'SET LOCAL ROLE anon';
+  BEGIN
+    -- autre role : payload sans site_id / centre_id (consultationPayloadScope vide)
+    INSERT INTO public.t_users (sync_id, login, password_hash, role, updated_at)
+    VALUES ('zz24-u-op', 'zztest24_op', 'hash-op-reset', 'OPERATEUR_VERIFICATION', now())
+    ON CONFLICT (sync_id) DO UPDATE SET login = EXCLUDED.login, password_hash = EXCLUDED.password_hash,
+      role = EXCLUDED.role, updated_at = EXCLUDED.updated_at;
+    s := 'reinitialise';
+  EXCEPTION WHEN others THEN s := SQLSTATE || ' ' || SQLERRM; END;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  tot := tot + 1; b := s = 'reinitialise'
+        AND (SELECT password_hash = 'hash-op-reset' AND site_id = v_a AND centre_id = v_ca AND statut_actif = 1
+               FROM public.t_users WHERE sync_id = 'zz24-u-op');
+  IF b THEN nok := nok + 1; END IF; res := res || format('I2 upsert anon d''un compte d''un autre role (sans site_id) : accepte, site / centre intacts, declencheur sans effet : %s (%s)%s', b, s, E'\n');
 
   RAISE EXCEPTION E'BILAN 0024 : %/% cas OK\n%', nok, tot, res;
 END

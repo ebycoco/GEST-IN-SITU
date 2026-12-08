@@ -110,7 +110,7 @@ export const MSG_CONSULTATION = {
   },
   parametres: {
     titre: 'Recherche incomplète',
-    texte: 'Saisissez le nom et les prénoms (2 lettres au moins), ou un numéro de 8 à 10 chiffres.',
+    texte: 'Saisissez le nom (2 lettres au moins) et le prénom (3 lettres au moins), ou un numéro de 8 à 10 chiffres.',
     variante: 'warn',
   },
   tronque: {
@@ -141,6 +141,38 @@ export function messageTropDeRecherches(secondes: number | null): Message {
   return {
     titre: 'Trop de recherches',
     texte: `La limite est atteinte pour ce compte. Réessayez dans ${min} minute${min > 1 ? 's' : ''}.`,
+    variante: 'warn',
+  };
+}
+
+/**
+ * QUOTA_JOUR_ATTEINT (fn_mobile_localiser_carte, 0024) : 300 recherches par jour calendaire
+ * (Africa/Abidjan). `secondes` = temps restant jusqu'a minuit, indique en heures (ou
+ * « moins d'une heure ») ; sans delai lisible, seul « Réessayez demain » est affiche.
+ */
+export function messageQuotaJour(secondes: number | null): Message {
+  let quand = '';
+  if (secondes !== null && secondes > 0) {
+    const h = Math.ceil(secondes / 3600);
+    quand = secondes < 3600 ? ' (dans moins d\'une heure)' : ` (dans ${h} heure${h > 1 ? 's' : ''} environ)`;
+  }
+  return {
+    titre: 'Limite du jour atteinte',
+    texte: `Nombre maximum de recherches atteint pour aujourd'hui sur ce compte. Réessayez demain${quand}.`,
+    variante: 'warn',
+  };
+}
+
+/**
+ * TROP_DE_FICHES (fn_mobile_fiche_consultation, 0024) : 100 fiches par heure glissante.
+ * La fiche reste affichee avec les donnees de la liste : seul le rafraichissement a ete
+ * refuse (ouverture non journalisee par le serveur). Attente en minutes, arrondie au-dessus.
+ */
+export function messageTropDeFiches(secondes: number | null): Message {
+  const min = secondes !== null && secondes > 0 ? Math.ceil(secondes / 60) : 60;
+  return {
+    titre: 'Fiche non actualisée',
+    texte: `Trop de fiches ouvertes sur ce compte : les informations ci-dessous datent de votre recherche. Actualisation possible dans ${min} minute${min > 1 ? 's' : ''}.`,
     variante: 'warn',
   };
 }

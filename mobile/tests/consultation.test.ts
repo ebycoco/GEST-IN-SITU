@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { messageTropDeRecherches } from '../src/lib/codes';
+import { messageQuotaJour, messageTropDeFiches, messageTropDeRecherches } from '../src/lib/codes';
 import {
+  AIDE_SAISIE_NOM,
   criteresLocalisation,
   dateRetrait,
   lienTel,
@@ -60,7 +61,54 @@ describe('parseLocalisation / parseFiche (strict)', () => {
   it('fiche', () => {
     expect(parseFiche({ code: 'OK', carte: CARTE }).carte?.sync_id).toBe('s-1');
     expect(parseFiche({ code: 'OK' }).code).toBe('REPONSE_ILLISIBLE');
-    expect(parseFiche({ code: 'INTROUVABLE' })).toEqual({ code: 'INTROUVABLE', carte: null });
+    expect(parseFiche({ code: 'INTROUVABLE' })).toEqual({ code: 'INTROUVABLE', carte: null, reessayerApresS: null });
+  });
+  it('QUOTA_JOUR_ATTEINT : code et delai repris, aucune carte', () => {
+    expect(parseLocalisation({ code: 'QUOTA_JOUR_ATTEINT', reessayer_apres_s: 7200 })).toEqual({
+      code: 'QUOTA_JOUR_ATTEINT',
+      inversion: false,
+      tronque: false,
+      reessayerApresS: 7200,
+      resultats: [],
+    });
+    // Delai absent ou invalide : null (le message prend son texte par defaut).
+    expect(parseLocalisation({ code: 'QUOTA_JOUR_ATTEINT' }).reessayerApresS).toBeNull();
+    expect(parseLocalisation({ code: 'QUOTA_JOUR_ATTEINT', reessayer_apres_s: '7200' }).reessayerApresS).toBeNull();
+    expect(parseLocalisation({ code: 'QUOTA_JOUR_ATTEINT', reessayer_apres_s: -5 }).reessayerApresS).toBeNull();
+  });
+  it('delai lu seulement pour les codes de quota', () => {
+    expect(parseLocalisation({ code: 'SITE_SUSPENDU', reessayer_apres_s: 60 }).reessayerApresS).toBeNull();
+    expect(parseLocalisation({ code: 'TROP_DE_FICHES', reessayer_apres_s: 60 }).reessayerApresS).toBeNull();
+    expect(parseFiche({ code: 'TROP_DE_RECHERCHES', reessayer_apres_s: 60 }).reessayerApresS).toBeNull();
+    expect(parseFiche({ code: 'INTROUVABLE', reessayer_apres_s: 60 }).reessayerApresS).toBeNull();
+  });
+  it('TROP_DE_FICHES : code et delai, aucune carte', () => {
+    expect(parseFiche({ code: 'TROP_DE_FICHES', reessayer_apres_s: 1500 })).toEqual({ code: 'TROP_DE_FICHES', carte: null, reessayerApresS: 1500 });
+    expect(parseFiche({ code: 'TROP_DE_FICHES', reessayer_apres_s: Number.NaN }).reessayerApresS).toBeNull();
+    // Decodage toujours strict : OK sans carte valide reste illisible.
+    expect(parseFiche({ code: 'OK', carte: { ...CARTE, delivree: 'non' } })).toEqual({ code: 'REPONSE_ILLISIBLE', carte: null, reessayerApresS: null });
+    expect(parseFiche(null).code).toBe('REPONSE_ILLISIBLE');
+  });
+});
+
+describe('messages de quota (0024)', () => {
+  it('QUOTA_JOUR_ATTEINT : reessayer demain, heures indiquees', () => {
+    const m = messageQuotaJour(7200);
+    expect(m.texte).toContain('Nombre maximum de recherches atteint pour aujourd\'hui sur ce compte. Réessayez demain');
+    expect(m.texte).toContain('dans 2 heures environ');
+    expect(m.variante).toBe('warn');
+    expect(messageQuotaJour(3601).texte).toContain('dans 2 heures environ');
+    expect(messageQuotaJour(3600).texte).toContain('dans 1 heure environ');
+    expect(messageQuotaJour(1200).texte).toContain('dans moins d\'une heure');
+    expect(messageQuotaJour(null).texte).toMatch(/Réessayez demain\.$/);
+  });
+  it('TROP_DE_FICHES : fiche gardee, attente en minutes', () => {
+    const m = messageTropDeFiches(1500);
+    expect(m.titre).toBe('Fiche non actualisée');
+    expect(m.texte).toContain('datent de votre recherche');
+    expect(m.texte).toContain('25 minutes');
+    expect(messageTropDeFiches(30).texte).toContain('1 minute.');
+    expect(messageTropDeFiches(null).texte).toContain('60 minutes');
   });
 });
 
@@ -78,6 +126,18 @@ describe('saisie', () => {
     const n = { onglet: 'NOM' as const, nom: ' koffi ', prenoms: 'a', tel: '' };
     expect(criteresLocalisation(n)).toBeNull();
     expect(criteresLocalisation({ ...n, prenoms: 'aya  marie' })).toEqual({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA MARIE' });
+  });
+  it('mode NOM : prenoms 3 caracteres au moins, nom 2 (apres trim et espaces reduits)', () => {
+    const n = { onglet: 'NOM' as const, nom: 'KO', prenoms: 'AYA', tel: '' };
+    expect(criteresLocalisation(n)).toEqual({ mode: 'NOM', nom: 'KO', prenoms: 'AYA' });
+    expect(criteresLocalisation({ ...n, prenoms: 'AY' })).toBeNull();
+    expect(criteresLocalisation({ ...n, prenoms: '  AY  ' })).toBeNull();
+    expect(criteresLocalisation({ ...n, prenoms: ' A  B ' })).toEqual({ mode: 'NOM', nom: 'KO', prenoms: 'A B' });
+    expect(criteresLocalisation({ ...n, nom: 'K' })).toBeNull();
+    expect(criteresLocalisation({ ...n, nom: ' K ' })).toBeNull();
+    // Nom de 2 lettres accepte meme si le serveur n'essaiera pas l'inversion (nom < 3).
+    expect(criteresLocalisation({ ...n, nom: 'NA', prenoms: 'MARIE' })).toEqual({ mode: 'NOM', nom: 'NA', prenoms: 'MARIE' });
+    expect(AIDE_SAISIE_NOM).toBe('2 lettres minimum pour le nom, 3 pour le prénom');
   });
 });
 

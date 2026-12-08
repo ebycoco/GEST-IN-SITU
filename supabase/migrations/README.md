@@ -331,8 +331,13 @@ présente mise en place — voir limitation ci-dessous.
   ACTIF par site (index unique partiel), rôle exclusif et `centre_id` NULL (déclencheurs),
   journal `t_mobile_consultations` (RLS sans politique), `t_users` fermée en REST à ce rôle
   (politique RESTRICTIVE `r24_t_users_consultation`), fonctions `fn_mobile_localiser_carte`
-  et `fn_mobile_fiche_consultation`. **Dépend de 0011, 0013, 0016, 0020, 0023.**
-  **0017 ne doit plus être rejouée après 0024.** Test :
+  et `fn_mobile_fiche_consultation` (quotas : 60 / 10 min et 300 / jour pour la recherche,
+  100 fiches / heure ; prénoms ≥ 3 lettres). Connexion du compte : blocage **fixe** de 15 min
+  (`fn_login_check_and_record` de 0018 remplacée) ; déblocage par SUPER ADMIN ou
+  ADMINISTRATEUR_SITE du même site (`fn_consultation_etat_connexion`,
+  `fn_consultation_debloquer`, session `authenticated`). **Dépend de 0011, 0012, 0013, 0016,
+  0018, 0020, 0023.** **Ni 0017 ni la section 4 de 0018 ne doivent plus être rejouées après
+  0024.** Test :
   `supabase/tests/0024_consultation_terrain.test.sql`. Détails : section « 0024 / 0025 ».
 - **`0025_index_consultation.sql`** — 2 index d'expression sur `t_cartes` pour les deux modes
   de recherche de 0024 (`upper(noms)`, chiffres de `contact`). `CREATE INDEX CONCURRENTLY`,
@@ -1471,7 +1476,49 @@ COMMIT;
 partir de `SET LOCAL lock_timeout`), test `0024` **33/33** (bloc annulé, aucun résidu
 vérifié : 0 carte / compte / site `ZZ%`, journal vide). **0025 appliquée sur le dev le
 2026-12-07** (`execute_sql`, une instruction par appel), 2 index `indisvalid = true`.
+**Version du 2026-12-08 de 0024 (décisions 3A et 2A, correctifs P2-7 / P2-9 de l'audit)
+appliquée sur le dev le 2026-12-08** (`apply_migration`
+« 0024_consultation_terrain_v2_quotas_blocage » : garde + sections 8 à 11 du fichier ; les
+sections 1 à 7 sont inchangées depuis le 2026-12-07 ; plus un alignement des commentaires
+de `fn_mobile_consultant`, dont le corps sur le dev différait du fichier par 2 commentaires) :
+md5 de `prosrc` des 12 fonctions du fichier = fichier ; test `0024` **52/52** (bloc annulé,
+aucun résidu : 0 compte / site / carte `zz`, journal vide, `t_login_attempts` inchangée).
 **Production : NON appliquées.**
+
+**Ajouts du 2026-12-08** :
+
+| Décision | Mise en œuvre | Code renvoyé |
+|---|---|---|
+| 3A — 300 recherches par **jour calendaire** (Africa/Abidjan = UTC, remise à zéro à minuit) | compté sur le journal, avant la limite 60 / 10 min | `QUOTA_JOUR_ATTEINT` + `reessayer_apres_s` (secondes jusqu'à minuit) |
+| 3A — 100 fiches par **heure glissante** | même verrou `pg_advisory_xact_lock` que la recherche ; les fiches `INTROUVABLE` comptent | `TROP_DE_FICHES` + `reessayer_apres_s` |
+| 3A — prénoms ≥ 3 lettres (nom ≥ 2) | l'essai inverse exige aussi 3 lettres dans le nom saisi (sinon « vrai nom » dans prénoms + 2 lettres passait par l'inversion) | `PARAMETRES_INVALIDES` |
+| 2A — blocage fixe 15 min | `fn_login_check_and_record` (version 0018) remplacée : durée fixe si le login normalisé désigne un compte **actif** `AGENT_CONSULTATION_TERRAIN` et aucun compte d'un autre rôle (collision de casse → règle normale) | inchangé (`gis-login` non modifiée) |
+| 2A — déblocage SA / AS du même site | `fn_consultation_etat_connexion(p_site_id)`, `fn_consultation_debloquer(p_site_id)` ; identité = claims `gis_*` + compte relu en base | 42501, `AUCUN_COMPTE`, `LOGIN_PARTAGE`, `OK` |
+
+Jour calendaire plutôt que 24 h glissantes : lisible pour l'agent (« revenez demain ») ; la
+rafale autour de minuit reste bornée par 60 / 10 min. Refus de quota **non journalisés**
+(comme `TROP_DE_RECHERCHES`).
+
+**Énumération des logins (limite assumée de 2A)** : login inconnu, compte ordinaire et compte
+de consultation donnent des réponses identiques jusqu'au 1er blocage inclus (900 s). Seul un
+2e blocage (10 échecs + 15 min d'attente) distingue un compte de consultation (900 s au lieu
+de 1800 s).
+
+**STOP & WARN — déblocage depuis l'application BUREAU** : le poste Windows n'a **aucune
+session `authenticated`** (client anon seul, `src/main/sync/supabase-client.ts` ; aucun appel
+à `gis-login` ni `verifyOtp` dans `src/`, vérifié le 2026-12-08 ; le « client avec badge »
+est la phase P2 du chantier B, non réalisée). Les deux fonctions ne lui sont donc pas
+appelables ; elles ne sont **pas** ouvertes à `anon` (un paramètre envoyé par la clé anon
+ne prouve aucune identité). Options (décision utilisateur) : (a) ré-authentification
+ponctuelle de l'administrateur sur le poste (`gis-login` avec son mot de passe, puis
+`verifyOtp` sur un client Supabase dédié non persistant, appel RPC, `signOut`) — premier
+morceau de P2 ; (b) déblocage depuis le site téléphone avec le compte de l'administrateur
+(écran à créer, le site n'accepte aujourd'hui que vérification / consultation : non vérifié
+en détail) ; (c) en attendant : SUPER ADMIN au SQL Editor
+(`SELECT public.fn_consultation_debloquer(<site_id>);`) ou simple attente de 15 min.
+
+**Ne plus rejouer** la section 4 de 0018 (ni celle de 0017) après 0024 : elle effacerait le
+blocage fixe.
 
 **Ordre en production (impératif)** :
 1. 0024 en production **AVANT** toute version poste capable de créer ce compte (sinon le
@@ -1480,7 +1527,10 @@ vérifié : 0 carte / compte / site `ZZ%`, journal vide). **0025 appliquée sur 
 3. Puis seulement : version poste (création du compte) et site téléphone (écran de
    consultation).
 4. **Ne plus jamais rejouer 0017** après 0024 (elle remettrait les contraintes à 9 rôles et
-   échouerait dès qu'un compte de consultation existe).
+   échouerait dès qu'un compte de consultation existe), ni la section 4 de 0018 (blocage
+   fixe effacé).
+5. 0024 exige désormais 0012 et 0018 (garde : `fn_login_check_and_record` doit être la
+   version 0018). Vérifier en production, avant application, que 0018 y est bien appliquée.
 
 **Application prod** (SQL Editor du projet prod, geste utilisateur) :
 `BEGIN;` + contenu entier de `0024_consultation_terrain.sql` + `COMMIT;` ; la garde du début
@@ -1535,6 +1585,19 @@ SELECT '2 fonctions : authenticated oui, anon non ; aides fermees',
        AND NOT has_function_privilege('anon','public.fn_mobile_fiche_consultation(text)','EXECUTE')
        AND NOT has_function_privilege('authenticated','public.fn_mobile_consultant()','EXECUTE')
 UNION ALL
+SELECT 'deblocage : authenticated + service_role, jamais anon ; aide fermee',
+       has_function_privilege('authenticated','public.fn_consultation_debloquer(bigint)','EXECUTE')
+       AND has_function_privilege('authenticated','public.fn_consultation_etat_connexion(bigint)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_consultation_debloquer(bigint)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.fn_consultation_etat_connexion(bigint)','EXECUTE')
+       AND NOT has_function_privilege('authenticated','public.fn_consultation_admin_autorise(bigint)','EXECUTE')
+UNION ALL
+SELECT 'fn_login_check_and_record version 0024 (blocage fixe), service_role seul',
+       (SELECT prosrc LIKE '%v_fixe%' AND prosrc LIKE '%c_purge_satur%' FROM pg_proc
+         WHERE oid = 'public.fn_login_check_and_record(text,text)'::regprocedure)
+       AND NOT has_function_privilege('anon','public.fn_login_check_and_record(text, text)','EXECUTE')
+       AND NOT has_function_privilege('authenticated','public.fn_login_check_and_record(text, text)','EXECUTE')
+UNION ALL
 SELECT 'index 0025 valides',
        (SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
          WHERE c.relname IN ('idx_cartes_noms_upper','idx_cartes_contact_chiffres') AND i.indisvalid) = 2;
@@ -1557,13 +1620,14 @@ SELECT created_at, login, site_id, action, mode, terme, sync_id_carte, nb_result
 **Retour arrière** : 0025 d'abord (une instruction par exécution) :
 `DROP INDEX CONCURRENTLY IF EXISTS public.idx_cartes_noms_upper;` puis
 `DROP INDEX CONCURRENTLY IF EXISTS public.idx_cartes_contact_chiffres;`. Puis 0024 : bloc
-« Retour arrière » de l'en-tête de `0024_consultation_terrain.sql` (désactiver ou supprimer
+« Retour arrière » de l'en-tête de `0024_consultation_terrain.sql` (il rejoue aussi la
+section 4 de 0018 pour rendre `fn_login_check_and_record` à sa version doublante ; désactiver ou supprimer
 d'abord tout compte `AGENT_CONSULTATION_TERRAIN`, sinon la contrainte à 9 rôles échoue ;
 le journal `t_mobile_consultations` est conservé sauf décision explicite).
 
 **Limites connues** : un `contact` contenant deux numéros n'est pas trouvé par la recherche
-téléphone (égalité sur tous les chiffres) ; la fiche n'est pas limitée en nombre (seule la
-recherche l'est : 60 / 10 min) ; le rôle garde la lecture REST des tables de son site déjà
+téléphone (égalité sur tous les chiffres) ; la fiche est limitée à 100 / heure, la recherche à
+60 / 10 min et 300 / jour (2026-12-08) ; le rôle garde la lecture REST des tables de son site déjà
 ouvertes aux autres rôles (`t_logs`, `t_user_roles`, `t_centres`, `t_sites`,
 `t_user_presence`) — seule `t_users` est fermée (Q10).
 
