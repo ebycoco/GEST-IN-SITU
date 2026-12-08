@@ -9,3 +9,4 @@
 ## 🛠️ Corrections & Fiabilité
 
 - Application téléphone (consultation et opérateurs de vérification) : la recherche trouve la carte même si le nom est tapé avec des accents ou avec l'apostrophe courbe du clavier ; dans les prénoms, un tiret et un espace sont équivalents (migration serveur 0027).
+- Application Windows : la modification d'une carte enregistre le nom et les prénoms sans accents et avec l'apostrophe droite, comme à la création ; la carte reste trouvable depuis le téléphone.

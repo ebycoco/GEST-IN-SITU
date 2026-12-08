@@ -498,6 +498,18 @@ export function updateCarte(id: number, data: Record<string, unknown>, currentUs
 
   // Comportement standard pour t_cartes
 
+  // noms/prenoms écrits comme à la création (removeAccents), apostrophes typographiques ramenées
+  // à l'apostrophe droite : la recherche téléphone (migration serveur 0027) désaccentue la saisie
+  // et ne retrouve pas une valeur accentuée. `data` n'est pas muté (les handlers IPC le relisent
+  // pour le journal). Un champ absent de `data` n'est pas ajouté.
+  const nomsNormalises: { noms?: string; prenoms?: string } = {};
+  for (const champ of ['noms', 'prenoms'] as const) {
+    const valeur = data[champ];
+    if (typeof valeur === 'string') {
+      nomsNormalises[champ] = removeAccents(valeur).replace(/[’‘´`ʼ′]/g, "'");
+    }
+  }
+
   // Recalcul de la clé anti-doublon si un champ d'identité est modifié (ex: correction
   // d'un brouillon). Sans cela, cle_doublon reste figée sur les anciennes valeurs et le
   // contrôle de doublon à la création (createCarte) devient inopérant pour cette fiche.
@@ -508,8 +520,8 @@ export function updateCarte(id: number, data: Record<string, unknown>, currentUs
     ).get(id) as { noms: string; prenoms: string; date_de_naissance: string; lieu_de_naissance: string; contact: string } | undefined;
 
     if (current) {
-      const noms = removeAccents((('noms' in data ? data.noms : current.noms) as string) || '');
-      const prenoms = removeAccents((('prenoms' in data ? data.prenoms : current.prenoms) as string) || '');
+      const noms = nomsNormalises.noms ?? removeAccents((('noms' in data ? data.noms : current.noms) as string) || '');
+      const prenoms = nomsNormalises.prenoms ?? removeAccents((('prenoms' in data ? data.prenoms : current.prenoms) as string) || '');
       const ddn = (('date_de_naissance' in data ? data.date_de_naissance : current.date_de_naissance) as string) || '';
       const lieuN = removeAccents((('lieu_de_naissance' in data ? data.lieu_de_naissance : current.lieu_de_naissance) as string) || '');
       const contact = normalizeContact((('contact' in data ? data.contact : current.contact) as string) || '');
@@ -555,7 +567,7 @@ export function updateCarte(id: number, data: Record<string, unknown>, currentUs
   let query = `UPDATE t_cartes SET ${fields}, updated_at = @updated_at, action_at = @updated_at, is_dirty = 1 WHERE id_carte = @id`;
   const params: any = {};
   filteredKeys.forEach(k => {
-    params[k] = data[k];
+    params[k] = (k === 'noms' || k === 'prenoms') ? nomsNormalises[k] ?? data[k] : data[k];
   });
   params.updated_at = now;
   params.id = id;
