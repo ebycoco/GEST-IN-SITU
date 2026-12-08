@@ -628,6 +628,24 @@ Aucune modification n'a été appliquée à la base locale. Le marqueur RECOVERY
       app.exit(1);
       return;
     }
+    if (dbErr?.code === 'ESPACE_DISQUE_INSUFFISANT') {
+      // Migration abandonnée avant toute écriture (schema.ts / migration-disk-guard.ts) : base intacte,
+      // user_version inchangé, pas de RECOVERY_REQUIRED. Message clair puis arrêt : la migration
+      // sera retentée au prochain lancement, une fois l'espace libéré. Splash masqué (même raison
+      // que ci-dessus : il est « toujours au premier plan » et couvrirait la boîte de dialogue).
+      log.error('[STARTUP] Espace disque insuffisant pour la migration, démarrage arrêté.', dbErr.message);
+      if (splashWindow && !splashWindow.isDestroyed()) {
+        splashWindow.setAlwaysOnTop(false);
+        splashWindow.hide();
+      }
+      dialog.showErrorBox(
+        'GEST-IN-SITU — Espace disque insuffisant',
+        `${dbErr.userMessage ?? "Espace disque insuffisant pour mettre à jour la base : libérez de l'espace puis relancez l'application."}\n\n` +
+          "Aucune donnée n'a été supprimée."
+      );
+      app.exit(1);
+      return;
+    }
     throw dbErr;
   }
   log.info('Database initialized');

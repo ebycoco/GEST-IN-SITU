@@ -5,8 +5,12 @@ import { randomBytes } from 'crypto';
 import { hashPassword, verifyPassword } from '../auth/local-auth';
 import { mapCardPayload } from '../sync/payload-mapper';
 import { RecoveryRequiredError, RecoveryInfo, readRecoveryMarker, writeRecoveryMarker, snapshotDatabase, validateDatabase, countCriticalRows, planFtsRepair, repairFtsDrift } from './recovery';
+import { InsufficientDiskSpaceError, assertMigrationBackupDiskSpace, scheduleMigrationBackupPurge } from './migration-disk-guard';
 
 export const SCHEMA_VERSION = 74;
+
+/** Migrations qui prennent une sauvegarde complète (VACUUM INTO) dans backups_migrations. */
+const MIGRATIONS_WITH_FULL_BACKUP = [54, 60, 64, 74];
 
 export function runMigrations(db: Database.Database): void {
   const dbPath = (db as any).name as string;
@@ -30,6 +34,13 @@ export function runMigrations(db: Database.Database): void {
   // (un rejeu depuis V1 sur un schéma moderne échoue) ni écrit : RECOVERY_REQUIRED directement.
   if (currentVersion === 0 && hasUserTables) {
     throw enterRecoveryRequired(db, dbPath, 0, new Error('user_version = 0 sur une base contenant déjà des tables : version indéterminée, aucune migration rejouée automatiquement'));
+  }
+
+  // Contrôle d'espace disque AVANT toute écriture, si la séquence en attente contient une migration
+  // à sauvegarde complète : un manque de place lève InsufficientDiskSpaceError ici, hors du try
+  // ci-dessous (donc sans RECOVERY_REQUIRED ni écriture). Lecture seule ; statfs indisponible → non bloquant.
+  if (pending && !isFreshInstall && MIGRATIONS_WITH_FULL_BACKUP.some(v => currentVersion < v)) {
+    assertMigrationBackupDiskSpace(dbPath, `V${currentVersion}→V${SCHEMA_VERSION}`);
   }
 
   const before = pending && !isFreshInstall ? countCriticalRows(db) : null;
@@ -104,8 +115,18 @@ export function runMigrations(db: Database.Database): void {
     // 9. Migration considérée réussie
     log.info('[MIGRATION] Toutes les migrations terminées avec succès.');
   } catch (err) {
+    // Espace disque insuffisant (contrôle d'une migration à sauvegarde complète) : levé avant la
+    // sauvegarde et avant la reconstruction de cette migration. Pas de RECOVERY_REQUIRED (son
+    // snapshot écrirait une copie complète de plus sur un disque déjà plein) ; user_version non
+    // estampillé, les migrations déjà validées de la séquence seront rejouées (idempotentes) au
+    // prochain démarrage. L'appelant affiche le message et arrête l'application.
+    if (err instanceof InsufficientDiskSpaceError) throw err;
     throw enterRecoveryRequired(db, dbPath, currentVersion, err);
   }
+
+  // 10. Purge différée et non bloquante des anciennes sauvegardes de migration (garde les 2 plus
+  // récentes). Uniquement ici, après succès — y compris base déjà à jour (postes déjà en V74).
+  scheduleMigrationBackupPurge(dbPath);
 }
 
 /**
@@ -2871,6 +2892,7 @@ function migrateV54(db: Database.Database): void {
       } catch(e) {}
       const timestamp = new Date().getTime();
       const backupPath = join(backupDir, `backup_pre_v54_${timestamp}.sqlite`);
+      assertMigrationBackupDiskSpace(dbPath, 'V54');
       snapshotDatabase(db, backupPath);
       const backupSize = statSync(backupPath).size;
       log.info(`[MIGRATION V54] Backup physique pre-reconstruction cree avec succes : ${backupPath} (${(backupSize / 1024 / 1024).toFixed(2)} MB)`);
@@ -3191,6 +3213,7 @@ export function migrateV60(db: Database.Database): void {
       } catch (e) {}
       const timestamp = new Date().getTime();
       const backupPath = join(backupDir, `backup_pre_v60_${timestamp}.sqlite`);
+      assertMigrationBackupDiskSpace(dbPath, 'V60');
       snapshotDatabase(db, backupPath);
       const backupSize = statSync(backupPath).size;
       log.info(`[MIGRATION V60] Backup physique pré-reconstruction créé avec succès : ${backupPath} (${(backupSize / 1024 / 1024).toFixed(2)} MB)`);
@@ -3446,6 +3469,7 @@ export function migrateV64(db: Database.Database): void {
       } catch (e) {}
       const timestamp = new Date().getTime();
       const backupPath = join(backupDir, `backup_pre_v64_${timestamp}.sqlite`);
+      assertMigrationBackupDiskSpace(dbPath, 'V64');
       snapshotDatabase(db, backupPath);
       const backupSize = statSync(backupPath).size;
       log.info(`[MIGRATION V64] Backup physique pré-reconstruction créé avec succès : ${backupPath} (${(backupSize / 1024 / 1024).toFixed(2)} MB)`);
@@ -4153,6 +4177,8 @@ export function migrateV74(db: Database.Database): void {
         mkdirSync(backupDir, { recursive: true });
       } catch (e) {}
       const backupPath = join(backupDir, `backup_pre_v74_${new Date().getTime()}.sqlite`);
+      // Contrôle d'espace (lecture seule) juste avant la sauvegarde ; couvre aussi les rejeux par le filet V66.
+      assertMigrationBackupDiskSpace(dbPath, 'V74');
       snapshotDatabase(db, backupPath);
       log.info(`[MIGRATION V74] Backup physique pré-reconstruction créé : ${backupPath} (${(statSync(backupPath).size / 1024 / 1024).toFixed(2)} MB)`);
     }
