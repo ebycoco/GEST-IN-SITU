@@ -8,8 +8,8 @@
 -- Claims simulees par request.jwt.claims (comme 0020 / 0023) ; droits joues
 -- avec de vrais SET LOCAL ROLE authenticated / anon.
 -- NE JAMAIS EXECUTER EN PROD.
--- Le cas F4 (quota du jour) exige d'etre lance apres 00:11 heure d'Abidjan
--- (= UTC) : sinon il est compte en echec avec le motif « relancer ».
+-- Limites mises a jour pour 0027 (600 recherches / 10 min, 1000 fiches / heure,
+-- plus de limite par jour) : C15, F3, F4. Ce test exige donc 0027.
 -- ============================================================
 DO $t$
 DECLARE
@@ -23,7 +23,7 @@ DECLARE
                                  to_regprocedure('public.fn_mobile_localiser_carte(text, text, text)'));
   -- ajouts 2026-12-08 (3A, 2A, P2-9)
   v_c BIGINT; v_d BIGINT; c_ct8 TEXT; c_asb TEXT; c_asx TEXT; c_sa TEXT;
-  v_debut TIMESTAMPTZ; s2 TEXT; s3 TEXT; r3 JSONB; n4 BIGINT;
+  s2 TEXT; s3 TEXT; r3 JSONB; n4 BIGINT;
   v_10 TEXT[] := ARRAY['ADMINISTRATEUR_SITE', 'ADMIN_CENTRE', 'AGENT_CONSULTATION_TERRAIN',
                        'OPERATEUR_APUREMENT', 'OPERATEUR_INVENTAIRE', 'OPERATEUR_LOGISTIQUE',
                        'OPERATEUR_QUALITE', 'OPERATEUR_SAISIE', 'OPERATEUR_VERIFICATION', 'SUPER ADMIN'];
@@ -361,19 +361,19 @@ BEGIN
   tot := tot + 1; b := (SELECT count(*) FROM public.t_logs) = nlogs AND empreinte IS NOT NULL AND e = empreinte;
   IF b THEN nok := nok + 1; END IF; res := res || format('C14 aucune ligne t_logs ajoutee, cartes strictement inchangees : %s%s', b, E'\n');
 
-  -- ---------- D. Limite 60 recherches / 10 minutes (compte du site B) ----------
+  -- ---------- D. Limite 600 recherches / 10 minutes (compte du site B) ----------
   INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
   SELECT 'zz24-u-ct2', 'zztest24_ct2', v_b, 'RECHERCHE', 'NOM', 'X | Y', 0, now() - INTERVAL '1 minute'
-    FROM generate_series(1, 59);
+    FROM generate_series(1, 599);
   INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
   VALUES ('zz24-u-ct2', 'zztest24_ct2', v_b, 'RECHERCHE', 'NOM', 'ANCIENNE', 0, now() - INTERVAL '11 minutes');
   PERFORM set_config('request.jwt.claims', c_ct2, true);
-  r  := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);        -- 60e : OK
-  r2 := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);        -- 61e : refuse
+  r  := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);        -- 600e : OK
+  r2 := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);        -- 601e : refuse
   n3 := (SELECT count(*) FROM public.t_mobile_consultations WHERE user_sync_id = 'zz24-u-ct2');
   tot := tot + 1; b := r->>'code' = 'OK' AND r2->>'code' = 'TROP_DE_RECHERCHES'
-        AND (r2->>'reessayer_apres_s')::int BETWEEN 1 AND 600 AND n3 = 61;
-  IF b THEN nok := nok + 1; END IF; res := res || format('C15 60e recherche OK, 61e -> TROP_DE_RECHERCHES (+ delai), refus non journalise : %s (%s, %s)%s', b, r2, n3, E'\n');
+        AND (r2->>'reessayer_apres_s')::int BETWEEN 1 AND 600 AND n3 = 601;
+  IF b THEN nok := nok + 1; END IF; res := res || format('C15 600e recherche OK, 601e -> TROP_DE_RECHERCHES (+ delai), refus non journalise : %s (%s, %s)%s', b, r2, n3, E'\n');
   r := public.fn_mobile_fiche_consultation('zz24-k2');
   tot := tot + 1; b := r->>'code' = 'OK' AND NOT (r->'carte'->>'site_est_celui_de_l_agent')::boolean;
   IF b THEN nok := nok + 1; END IF; res := res || format('C16 fiche non soumise a la limite ; carte du site A vue depuis le site B : %s%s', b, E'\n');
@@ -484,7 +484,7 @@ BEGIN
   IF b THEN nok := nok + 1; END IF; res := res || format('E6 creation REST : ADMINISTRATEUR_SITE oui, ADMIN_CENTRE non : %s (%s)%s', b, s, E'\n');
 
   -- =====================================================================
-  -- F. Anti-aspiration (3A) : prenoms 3 lettres, fiches / heure, quota du jour
+  -- F. Anti-aspiration (3A) : prenoms 3 lettres, fiches / heure, plus de limite du jour (0027)
   --    (compte du site C, journal vide au depart)
   -- =====================================================================
   PERFORM set_config('request.jwt.claims', c_ct8, true);
@@ -501,44 +501,26 @@ BEGIN
         AND r2->>'code' = 'OK' AND (r2->>'nb_resultats')::int = 2 AND (r2->>'inversion')::boolean;
   IF b THEN nok := nok + 1; END IF; res := res || format('F2 essai inverse ferme si le nom saisi a 2 lettres (0 resultat), ouvert a 3 (inversion, 2 cartes) : %s (%s / %s)%s', b, r->>'nb_resultats', r2->>'nb_resultats', E'\n');
 
-  -- fiches : 1 ancienne (61 min, hors fenetre) + 99 recentes -> la 100e passe, la 101e est refusee
+  -- fiches : 1 ancienne (61 min, hors fenetre) + 999 recentes -> la 1000e passe, la 1001e est refusee
   INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, sync_id_carte, nb_resultats, created_at)
   VALUES ('zz24-u-ct8', 'zztest24_ct8', v_c, 'FICHE', 'ANCIENNE', 0, now() - INTERVAL '61 minutes');
   INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, sync_id_carte, nb_resultats, created_at)
   SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'FICHE', 'zz24-k1', 1, now() - INTERVAL '30 minutes'
-    FROM generate_series(1, 99);
-  r  := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 100e : OK
-  r2 := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 101e : refusee
+    FROM generate_series(1, 999);
+  r  := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 1000e : OK
+  r2 := public.fn_mobile_fiche_consultation('zz24-k1');                  -- 1001e : refusee
   n3 := (SELECT count(*) FROM public.t_mobile_consultations WHERE user_sync_id = 'zz24-u-ct8' AND action = 'FICHE');
   tot := tot + 1; b := r->>'code' = 'OK' AND r2->>'code' = 'TROP_DE_FICHES'
-        AND (r2->>'reessayer_apres_s')::int BETWEEN 1700 AND 1801 AND n3 = 101;
-  IF b THEN nok := nok + 1; END IF; res := res || format('F3 100e fiche / heure OK, 101e -> TROP_DE_FICHES (~1800 s), refus non journalise, fiche de 61 min ignoree : %s (%s, %s)%s', b, r2, n3, E'\n');
+        AND (r2->>'reessayer_apres_s')::int BETWEEN 1700 AND 1801 AND n3 = 1001;
+  IF b THEN nok := nok + 1; END IF; res := res || format('F3 1000e fiche / heure OK, 1001e -> TROP_DE_FICHES (~1800 s), refus non journalise, fiche de 61 min ignoree : %s (%s, %s)%s', b, r2, n3, E'\n');
 
-  -- quota du jour : complete a 299 recherches aujourd'hui (a 00:00 Abidjan, donc hors fenetre 10 min)
-  v_debut := date_trunc('day', now() AT TIME ZONE 'Africa/Abidjan') AT TIME ZONE 'Africa/Abidjan';
-  IF now() < v_debut + INTERVAL '11 minutes' THEN
-    tot := tot + 1;
-    res := res || format('F4 NON JOUE : relancer le test apres 00:11 (Abidjan / UTC)%s', E'\n');
-  ELSE
-    n1 := (SELECT count(*) FROM public.t_mobile_consultations
-            WHERE user_sync_id = 'zz24-u-ct8' AND action = 'RECHERCHE' AND created_at >= v_debut);
-    INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
-    SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'RECHERCHE', 'NOM', 'X | YYY', 0, v_debut
-      FROM generate_series(1, 299 - n1::int);
-    -- veille : ne compte pas
-    INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
-    SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'RECHERCHE', 'NOM', 'VEILLE', 0, v_debut - INTERVAL '1 minute'
-      FROM generate_series(1, 5);
-    r  := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);    -- 300e : OK
-    r2 := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);    -- 301e : refusee
-    n3 := (SELECT count(*) FROM public.t_mobile_consultations
-            WHERE user_sync_id = 'zz24-u-ct8' AND action = 'RECHERCHE' AND created_at >= v_debut);
-    tot := tot + 1; b := r->>'code' = 'OK' AND r2->>'code' = 'QUOTA_JOUR_ATTEINT'
-          AND (r2->>'reessayer_apres_s')::int
-              = GREATEST(1, ceil(extract(epoch FROM (v_debut + INTERVAL '1 day' - now())))::int)
-          AND n3 = 300;
-    IF b THEN nok := nok + 1; END IF; res := res || format('F4 300e recherche du jour OK, 301e -> QUOTA_JOUR_ATTEINT (delai = minuit Abidjan), veille ignoree, refus non journalise : %s (%s, %s)%s', b, r2, n3, E'\n');
-  END IF;
+  -- plus de limite par jour (0027) : 301e recherche acceptee, les 300 autres hors fenetre 10 min
+  INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats, created_at)
+  SELECT 'zz24-u-ct8', 'zztest24_ct8', v_c, 'RECHERCHE', 'NOM', 'X | YYY', 0, now() - INTERVAL '11 minutes'
+    FROM generate_series(1, 300);
+  r := public.fn_mobile_localiser_carte('ZZKOFFI', 'JEAN', NULL);
+  tot := tot + 1; b := r->>'code' = 'OK';
+  IF b THEN nok := nok + 1; END IF; res := res || format('F4 plus de limite par jour : recherche acceptee apres plus de 300 recherches : %s (%s)%s', b, r->>'code', E'\n');
   PERFORM set_config('request.jwt.claims', '', true);
 
   -- =====================================================================

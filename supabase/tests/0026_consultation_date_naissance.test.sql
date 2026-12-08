@@ -7,6 +7,7 @@
 -- Claims simulees par request.jwt.claims ; droits joues avec de vrais
 -- SET LOCAL ROLE authenticated / anon.
 -- NE JAMAIS EXECUTER EN PROD.
+-- Cas C2 mis a jour pour 0027 (600 recherches / 10 min) : ce test exige 0027.
 -- ============================================================
 DO $t$
 DECLARE
@@ -115,13 +116,13 @@ BEGIN
         AND (SELECT count(*) FROM public.t_mobile_consultations WHERE user_sync_id = 'zz26-u-ct') = n2;
   IF b THEN nok := nok + 1; END IF; res := res || format('C1 telephone + date, date seule, nom sans prenoms, prenoms 2 lettres, nom 1 lettre -> PARAMETRES_INVALIDES x5, non journalises : %s (%s)%s', b, s, E'\n');
 
-  -- quota 60 / 10 min inchange, une recherche avec date compte comme les autres
+  -- quota 600 / 10 min (0027), une recherche avec date compte comme les autres
   INSERT INTO public.t_mobile_consultations (user_sync_id, login, site_id, action, mode, terme, nb_resultats)
   SELECT 'zz26-u-ct', 'zztest26_ct', v_a, 'RECHERCHE', 'NOM', 'X | YYY', 0
-    FROM generate_series(1, 60 - (n2 - n1)::int);
+    FROM generate_series(1, 600 - (n2 - n1)::int);
   r := public.fn_mobile_localiser_carte(p_nom => 'ZZKOFFI', p_prenoms => 'JEAN', p_tel => NULL, p_ddn => DATE '1990-01-01');
   tot := tot + 1; b := r->>'code' = 'TROP_DE_RECHERCHES' AND (r->>'reessayer_apres_s')::int BETWEEN 1 AND 600;
-  IF b THEN nok := nok + 1; END IF; res := res || format('C2 61e recherche (avec date) refusee par le quota : %s (%s)%s', b, r->>'code', E'\n');
+  IF b THEN nok := nok + 1; END IF; res := res || format('C2 601e recherche (avec date) refusee par le quota : %s (%s)%s', b, r->>'code', E'\n');
   DELETE FROM public.t_mobile_consultations WHERE user_sync_id = 'zz26-u-ct';
   PERFORM set_config('request.jwt.claims', '', true);
 

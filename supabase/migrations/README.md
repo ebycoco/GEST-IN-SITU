@@ -344,9 +344,15 @@ présente mise en place — voir limitation ci-dessous.
   une instruction par exécution, hors transaction. Détails : section « 0024 / 0025 ».
 - **`0026_consultation_date_naissance.sql`** — date de naissance **facultative** (`p_ddn`) dans
   la recherche nom + prénoms de `fn_mobile_localiser_carte` (l'ancienne signature à 3
-  paramètres est supprimée). **Dépend de 0024.** Dev : appliquée le 2026-12-08 ; production : non
-  appliquée. Test :
+  paramètres est supprimée). **Dépend de 0024.** Dev et production : appliquée le 2026-12-08.
+  Test :
   `supabase/tests/0026_consultation_date_naissance.test.sql`. Détails : section « 0026 ».
+- **`0027_consultation_saisie_et_limites.sql`** — limites du compte de consultation relevées
+  (limite par jour supprimée, 600 recherches / 10 min, 1000 fiches / heure) et saisie nom /
+  prénoms normalisée (accents, apostrophes courbes, tiret = espace dans les prénoms), aussi pour
+  `OPERATEUR_VERIFICATION`. **Dépend de 0020, 0023, 0024, 0026.** Dev et production : appliquée le
+  2026-12-08. Test :
+  `supabase/tests/0027_consultation_saisie_et_limites.test.sql`. Détails : section « 0027 ».
 - **`dev_align_rls_prod.sql`** — **DEV UNIQUEMENT, NE PAS APPLIQUER EN PROD**, hors
   numérotation : aligne la RLS du dev sur l'état réel de la prod (politiques
   `allow_all_operations_*`), pour des essais représentatifs. Déjà appliqué sur le dev le
@@ -1503,7 +1509,7 @@ d'installation, nom « GEST-IN-SITU », cache `gis-mobile-v5`) : build avec l'UR
 ligne : page 200, CSP prod, JS `index-D-WT0Zoz.js` sans référence au dev. Attention :
 `mobile/public/vercel.json` du dépôt pointe toujours vers le dev (à corriger à chaque build prod).
 
-**Ajouts du 2026-12-08** :
+**Ajouts du 2026-12-08** (limites **modifiées ensuite par 0027**, voir la section « 0027 ») :
 
 | Décision | Mise en œuvre | Code renvoyé |
 |---|---|---|
@@ -1647,7 +1653,8 @@ le journal `t_mobile_consultations` est conservé sauf décision explicite).
 
 **Limites connues** : un `contact` contenant deux numéros n'est pas trouvé par la recherche
 téléphone (égalité sur tous les chiffres) ; la fiche est limitée à 100 / heure, la recherche à
-60 / 10 min et 300 / jour (2026-12-08) ; le rôle garde la lecture REST des tables de son site déjà
+60 / 10 min et 300 / jour (2026-12-08 ; avec 0027 : 1000 / heure et 600 / 10 min, sans limite par
+jour) ; le rôle garde la lecture REST des tables de son site déjà
 ouvertes aux autres rôles (`t_logs`, `t_user_roles`, `t_centres`, `t_sites`,
 `t_user_presence`) — seule `t_users` est fermée (Q10).
 
@@ -1704,6 +1711,77 @@ SELECT count(*) = 1 AS une_seule_signature,
 arrière » de l'en-tête du fichier (supprime la signature à 4 paramètres, rejoue la seule
 fonction de 0024 et ses droits). Après 0026, le retour arrière complet de 0024 doit d'abord
 supprimer `fn_mobile_localiser_carte(TEXT, TEXT, TEXT, DATE)`.
+
+## 0027 : limites du compte de consultation et saisie nom / prénoms
+
+**État** : **Dev : appliquée le 2026-12-08** (`apply_migration`
+« 0027_consultation_saisie_et_limites », corps du fichier à partir de `SET LOCAL lock_timeout`) :
+md5 de `prosrc` = fichier pour les 4 fonctions. Tests (blocs annulés) : `0027` **24/24**, `0026`
+**14/14**, `0024` **52/52**, `0020` **29/30** (seul échec : le cas 0, qui attend 5 fonctions
+`fn_mobile_*` alors qu'il y en a 13 depuis 0022 / 0023 / 0024 / 0027 ; ses autres contrôles de
+droits passent).
+
+**Production : appliquée le 2026-12-08** (`apply_migration`, même contenu). Avant écriture, les
+fonctions remplacées y étaient identiques au dépôt (empreinte sans commentaires ni espaces). Après :
+requête de contrôle ci-dessous entièrement à `true` (md5 de `prosrc` = fichier pour les 4
+fonctions) et `idx_cartes_noms_upper` utilisé pour la recherche par nom.
+
+**Contenu** (serveur uniquement : aucune table, politique, index ni déclencheur) :
+
+- Compte `AGENT_CONSULTATION_TERRAIN` : plus de limite par jour (`QUOTA_JOUR_ATTEINT` n'est plus
+  renvoyé), 600 recherches / 10 min, 1000 fiches / heure. Blocage de connexion inchangé.
+- Saisie nom / prénoms (consultation et `OPERATEUR_VERIFICATION`), par la nouvelle aide interne
+  `fn_mobile_norm_saisie` (fermée à `anon` et `authenticated`) : accents retirés (saisie
+  précomposée ou décomposée), Œ → OE, Æ → AE, apostrophes de clavier (’ ‘ ´ ʼ ′ et l'accent grave
+  isolé) ramenées à l'apostrophe droite. Dans les prénoms
+  seulement, tiret et espace sont équivalents des deux côtés. Les 3 caractères minimum des
+  prénoms en consultation sont comptés après ce repli.
+- Le nom reste comparé par `upper(c.noms) = <saisie>` (index de 0025).
+- Le `terme` journalisé en consultation est la saisie normalisée (sans accent, tirets gardés).
+
+**Index (dev, 100 000 cartes fictives, transaction annulée)** : la recherche de consultation
+utilise `idx_cartes_noms_upper` (plan sur mesure et plan générique) et
+`idx_cartes_contact_chiffres`. La recherche opérateur a le même plan avant et après 0027 (plan
+sur mesure : `idx_cartes_noms_upper` + `idx_cartes_id_site` ; plan générique :
+`idx_cartes_id_site` seul).
+
+**Limites connues** :
+
+- Seule la saisie est désaccentuée : un nom ou un prénom enregistré en base avec un accent, une
+  apostrophe courbe ou une ligature ne serait pas trouvé (aucun au 2026-12-08 sur 222 510 cartes).
+- Les tirets typographiques (`‐ – —`) ne sont pas convertis.
+- Sans limite par jour, un compte peut faire au maximum 86 400 recherches et 24 000 fiches par
+  24 h : surveiller la taille de `t_mobile_consultations` (offre gratuite : 500 Mo).
+
+**Application** : `BEGIN;` + contenu entier de `0027_consultation_saisie_et_limites.sql` +
+`COMMIT;`. La garde arrête tout si une des 3 fonctions remplacées diffère du dépôt. Aucune
+republication du site téléphone n'est nécessaire (signatures et réponses inchangées).
+**Ne plus rejouer 0020, 0024 ni 0026 après 0027** ; si c'est arrivé, rejouer 0027 (après 0023
+pour 0020, après 0026 pour 0024).
+
+**Contrôle après application (lecture seule)** — 4 lignes, toutes les colonnes à `true` :
+
+```sql
+SELECT x.nom,
+       md5(replace(p.prosrc, chr(13), '')) = x.empreinte AS corps_0027,
+       p.prosecdef = x.definer AS definer,
+       p.proconfig @> ARRAY['search_path=""'] AS search_path_vide,
+       pg_get_userbyid(p.proowner) = 'postgres' AS proprietaire,
+       has_function_privilege('authenticated', p.oid, 'EXECUTE') = x.auth AS authenticated,
+       NOT has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_non,
+       count(*) OVER (PARTITION BY x.nom) = 1 AS une_seule_signature,
+       public.fn_mobile_norm_saisie(U&'  C\00E9dric   N\2019guessan ') = 'CEDRIC N''GUESSAN' AS normalisation
+  FROM (VALUES
+         ('fn_mobile_norm_saisie',        '023002b1db0c77d583409c1a9c164815', false, false),
+         ('fn_mobile_localiser_carte',    'ba1cb15631b5750600c02061db7a51e1', true,  true),
+         ('fn_mobile_fiche_consultation', 'e385dec886f276391ac616849a47b693', true,  true),
+         ('fn_mobile_rechercher_cartes',  '6f847e6277707a34e584037bd7ffd144', true,  true)
+       ) AS x(nom, empreinte, definer, auth)
+  JOIN pg_proc p ON p.proname = x.nom AND p.pronamespace = 'public'::regnamespace
+ ORDER BY x.nom;
+```
+
+**Retour arrière** : bloc « Retour arrière » de l'en-tête du fichier.
 
 ## 0007 : procédures manuelles (période transitoire)
 
