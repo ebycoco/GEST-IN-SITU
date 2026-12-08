@@ -342,6 +342,11 @@ présente mise en place — voir limitation ci-dessous.
 - **`0025_index_consultation.sql`** — 2 index d'expression sur `t_cartes` pour les deux modes
   de recherche de 0024 (`upper(noms)`, chiffres de `contact`). `CREATE INDEX CONCURRENTLY`,
   une instruction par exécution, hors transaction. Détails : section « 0024 / 0025 ».
+- **`0026_consultation_date_naissance.sql`** — date de naissance **facultative** (`p_ddn`) dans
+  la recherche nom + prénoms de `fn_mobile_localiser_carte` (l'ancienne signature à 3
+  paramètres est supprimée). **Dépend de 0024.** Dev : appliquée le 2026-12-08 ; production : non
+  appliquée. Test :
+  `supabase/tests/0026_consultation_date_naissance.test.sql`. Détails : section « 0026 ».
 - **`dev_align_rls_prod.sql`** — **DEV UNIQUEMENT, NE PAS APPLIQUER EN PROD**, hors
   numérotation : aligne la RLS du dev sur l'état réel de la prod (politiques
   `allow_all_operations_*`), pour des essais représentatifs. Déjà appliqué sur le dev le
@@ -1566,7 +1571,9 @@ production, mesurer après création :
 `SELECT pg_size_pretty(pg_relation_size('public.idx_cartes_noms_upper')), pg_size_pretty(pg_relation_size('public.idx_cartes_contact_chiffres'));`
 et comparer à la limite de 0,5 Go de l'offre gratuite (voir 0021).
 
-**Contrôle après application (lecture seule)** — toutes les lignes doivent valoir `true` :
+**Contrôle après application (lecture seule)** — toutes les lignes doivent valoir `true`
+(après 0026, remplacer `fn_mobile_localiser_carte(text, text, text)` par
+`fn_mobile_localiser_carte(text, text, text, date)`, sinon la requête échoue) :
 
 ```sql
 SELECT 'contraintes a 10 roles, validees' AS verif,
@@ -1643,6 +1650,51 @@ téléphone (égalité sur tous les chiffres) ; la fiche est limitée à 100 / h
 60 / 10 min et 300 / jour (2026-12-08) ; le rôle garde la lecture REST des tables de son site déjà
 ouvertes aux autres rôles (`t_logs`, `t_user_roles`, `t_centres`, `t_sites`,
 `t_user_presence`) — seule `t_users` est fermée (Q10).
+
+## 0026 : date de naissance facultative dans la consultation terrain
+
+**État** : **Dev : appliquée le 2026-12-08** (`apply_migration`
+« 0026_consultation_date_naissance », corps du fichier à partir de `SET LOCAL lock_timeout`) :
+md5 de `prosrc` = fichier (`2c5421fdb7f59a912c521b5cd37f38cb`), une seule signature,
+propriétaire et droits identiques à avant ; test `0026` **14/14**, test `0024` **52/52** (blocs
+annulés, aucun résidu : compteurs revenus à leurs valeurs de départ). Appel par l'API REST
+(PostgREST) non testé. **Production : NON appliquée.**
+
+`fn_mobile_localiser_carte(p_nom, p_prenoms, p_tel, p_ddn DATE DEFAULT NULL)` : nom (≥ 2) et
+prénoms (≥ 3) restent obligatoires ; avec `p_ddn`, égalité exacte sur `date_naissance` (essai
+inverse compris ; une carte sans date n'est pas renvoyée) ; sans `p_ddn`, résultats identiques
+à 0024. `p_tel` + `p_ddn` → `PARAMETRES_INVALIDES`. Aucune borne sur la date (comme 0020) ;
+une absence de date s'envoie `null`, jamais `""`. Journal : `terme` =
+`NOM | PRENOMS | AAAA-MM-JJ` quand la date est fournie. Droits, quotas et réponses inchangés.
+
+**Ordre (impératif)** :
+1. Dev : fait (voir « État »). Le contrôle de droits du test `0024` accepte les deux
+   signatures.
+2. Production : 0026 **AVANT** la republication du site téléphone (un site qui envoie `p_ddn`
+   sur une base sans 0026 reçoit `PGRST202`). Le site actuel (3 paramètres) continue de
+   fonctionner après 0026.
+
+**Application** : `BEGIN;` + contenu entier de `0026_consultation_date_naissance.sql` +
+`COMMIT;`. La garde arrête tout si 0024 manque. **Ne plus rejouer 0024 après 0026** (elle
+recréerait la signature à 3 paramètres : appels ambigus) ; sinon rejouer 0026.
+
+**Contrôle après application (lecture seule)** — toutes les colonnes à `true` :
+
+```sql
+SELECT count(*) = 1 AS une_seule_signature,
+       bool_and(pg_get_function_identity_arguments(p.oid)
+                = 'p_nom text, p_prenoms text, p_tel text, p_ddn date') AS signature_0026,
+       bool_and(p.prosecdef AND p.proconfig @> ARRAY['search_path=""']) AS definer_search_path_vide,
+       bool_and(has_function_privilege('authenticated', p.oid, 'EXECUTE')) AS authenticated_oui,
+       bool_and(NOT has_function_privilege('anon', p.oid, 'EXECUTE')) AS anon_non
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+ WHERE n.nspname = 'public' AND p.proname = 'fn_mobile_localiser_carte';
+```
+
+**Retour arrière** : republier d'abord un site qui n'envoie pas `p_ddn`, puis bloc « Retour
+arrière » de l'en-tête du fichier (supprime la signature à 4 paramètres, rejoue la seule
+fonction de 0024 et ses droits). Après 0026, le retour arrière complet de 0024 doit d'abord
+supprimer `fn_mobile_localiser_carte(TEXT, TEXT, TEXT, DATE)`.
 
 ## 0007 : procédures manuelles (période transitoire)
 

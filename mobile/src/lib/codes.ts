@@ -98,6 +98,12 @@ export const MSG_CONSULTATION = {
     texte: 'Vérifiez l\'orthographe du nom et des prénoms, ou essayez avec le numéro de téléphone.',
     variante: 'info',
   },
+  // La date saisie ecarte toute carte dont la date enregistree differe (0026).
+  aucuneAvecDate: {
+    titre: 'Aucune carte trouvée',
+    texte: 'Essayez sans la date de naissance. Vérifiez aussi l\'orthographe, ou essayez avec le numéro de téléphone.',
+    variante: 'info',
+  },
   horsLigne: {
     titre: 'Hors-ligne',
     texte: 'La recherche n\'a pas pu être envoyée. Vérifiez votre connexion puis réessayez.',

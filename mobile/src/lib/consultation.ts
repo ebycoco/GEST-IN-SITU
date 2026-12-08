@@ -4,7 +4,7 @@
 // Strict : une carte mal formee rend TOUTE la reponse illisible, pour ne jamais afficher
 // « aucune carte » ou une liste incomplete a la place d'une anomalie.
 
-import { formatDateTime, formatIsoDate, normalizeName } from './masks';
+import { formatDateTime, formatIsoDate, normalizeName, parseDdn } from './masks';
 
 export interface Retrait {
   date_delivrance: string | null;
@@ -138,16 +138,37 @@ export function parseFiche(data: unknown): ReponseFiche {
 
 // ---- Saisie
 
-export type CriteresLocalisation = { mode: 'NOM'; nom: string; prenoms: string } | { mode: 'TEL'; tel: string };
+export type CriteresLocalisation =
+  /** ddnIso : AAAA-MM-JJ, propriete absente quand la date (facultative) n'est pas saisie. */
+  { mode: 'NOM'; nom: string; prenoms: string; ddnIso?: string } | { mode: 'TEL'; tel: string };
 
 export interface FormLocalisation {
   onglet: 'NOM' | 'TEL';
   nom: string;
   prenoms: string;
+  /** Date de naissance facultative, masque JJ/MM/AAAA (formatDateInput). */
+  ddn: string;
   tel: string;
 }
 
-export const FORM_LOCALISATION_VIDE: FormLocalisation = { onglet: 'NOM', nom: '', prenoms: '', tel: '' };
+export const FORM_LOCALISATION_VIDE: FormLocalisation = { onglet: 'NOM', nom: '', prenoms: '', ddn: '', tel: '' };
+
+export type EtatDdn = 'VIDE' | 'INCOMPLETE' | 'INVALIDE' | 'VALIDE';
+
+/** Etat de la date facultative ; meme validation que l'ecran operateur (parseDdn). */
+export function etatDdn(saisie: string): EtatDdn {
+  if (saisie === '') return 'VIDE';
+  if (saisie.length < 10) return 'INCOMPLETE';
+  return parseDdn(saisie) === null ? 'INVALIDE' : 'VALIDE';
+}
+
+/** Aide sous le champ date : INCOMPLETE et INVALIDE disent pourquoi la recherche est grisee. */
+export const AIDE_DDN: Record<EtatDdn, string> = {
+  VIDE: 'Laissez vide si vous ne la connaissez pas. Les « / » s\'ajoutent seuls.',
+  INCOMPLETE: 'Date incomplète : tapez les 8 chiffres, ou effacez la date.',
+  INVALIDE: 'Cette date n\'existe pas. Vérifiez jour, mois et année, ou effacez la date.',
+  VALIDE: 'Seules les cartes avec cette date de naissance seront cherchées.',
+};
 
 /** Meme regle que fn_mobile_consult_tel (0024) : indicatif retire s'il reste un numero complet. */
 export function telNormalise(saisie: string): string {
@@ -172,7 +193,10 @@ export function criteresLocalisation(f: FormLocalisation): CriteresLocalisation 
   const nom = normalizeName(f.nom);
   const prenoms = normalizeName(f.prenoms);
   if (nom.length < MIN_NOM || prenoms.length < MIN_PRENOMS || nom.length > 100 || prenoms.length > 150) return null;
-  return { mode: 'NOM', nom, prenoms };
+  if (f.ddn === '') return { mode: 'NOM', nom, prenoms };
+  // Date commencee : elle doit etre complete et reelle, jamais ignoree en silence.
+  const ddnIso = parseDdn(f.ddn);
+  return ddnIso === null ? null : { mode: 'NOM', nom, prenoms, ddnIso };
 }
 
 // ---- Affichage du lieu

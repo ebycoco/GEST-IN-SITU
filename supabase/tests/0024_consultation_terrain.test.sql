@@ -18,6 +18,9 @@ DECLARE
   c_ct TEXT; c_ct2 TEXT; c_op TEXT; c_as TEXT; c_ac TEXT; c_mix TEXT;
   n1 BIGINT; n2 BIGINT; n3 BIGINT; nlogs BIGINT; empreinte TEXT; k INT;
   v_hash TEXT;
+  -- signature de la liste : 3 parametres (0024) ou 4 avec p_ddn (apres 0026)
+  v_loc REGPROCEDURE := COALESCE(to_regprocedure('public.fn_mobile_localiser_carte(text, text, text, date)'),
+                                 to_regprocedure('public.fn_mobile_localiser_carte(text, text, text)'));
   -- ajouts 2026-12-08 (3A, 2A, P2-9)
   v_c BIGINT; v_d BIGINT; c_ct8 TEXT; c_asb TEXT; c_asx TEXT; c_sa TEXT;
   v_debut TIMESTAMPTZ; s2 TEXT; s3 TEXT; r3 JSONB; n4 BIGINT;
@@ -377,9 +380,9 @@ BEGIN
   PERFORM set_config('request.jwt.claims', '', true);
 
   -- ---------- E. Droits et RLS (vrais roles SQL) ----------
-  tot := tot + 1; b := has_function_privilege('authenticated','public.fn_mobile_localiser_carte(text, text, text)','EXECUTE')
+  tot := tot + 1; b := has_function_privilege('authenticated', v_loc::oid, 'EXECUTE')
         AND has_function_privilege('authenticated','public.fn_mobile_fiche_consultation(text)','EXECUTE')
-        AND NOT has_function_privilege('anon','public.fn_mobile_localiser_carte(text, text, text)','EXECUTE')
+        AND NOT has_function_privilege('anon', v_loc::oid, 'EXECUTE')
         AND NOT has_function_privilege('anon','public.fn_mobile_fiche_consultation(text)','EXECUTE')
         AND NOT has_function_privilege('authenticated','public.fn_mobile_consultant()','EXECUTE')
         AND NOT has_function_privilege('anon','public.fn_mobile_consultant()','EXECUTE')
@@ -387,7 +390,7 @@ BEGIN
         AND NOT has_function_privilege('authenticated','public.fn_mobile_consult_projection(bigint, bigint)','EXECUTE')
         AND NOT has_function_privilege('authenticated','public.fn_t_users_consultation_exclusif()','EXECUTE')
         AND (SELECT bool_and(p.prosecdef AND p.proconfig @> ARRAY['search_path=""']) FROM pg_proc p
-              WHERE p.oid IN ('public.fn_mobile_localiser_carte(text, text, text)'::regprocedure,
+              WHERE p.oid IN (v_loc::oid,
                               'public.fn_mobile_fiche_consultation(text)'::regprocedure,
                               'public.fn_mobile_consultant()'::regprocedure));
   IF b THEN nok := nok + 1; END IF; res := res || format('E1 droits : publiques = authenticated seul, aides fermees, SECURITY DEFINER + search_path vide : %s%s', b, E'\n');

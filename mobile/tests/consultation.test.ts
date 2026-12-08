@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { messageQuotaJour, messageTropDeFiches, messageTropDeRecherches } from '../src/lib/codes';
 import {
+  AIDE_DDN,
   AIDE_SAISIE_NOM,
   criteresLocalisation,
   dateRetrait,
+  etatDdn,
+  FORM_LOCALISATION_VIDE,
   lienTel,
   parseFiche,
   parseLocalisation,
@@ -119,16 +122,16 @@ describe('saisie', () => {
     expect(telNormalise('22501020')).toBe('22501020'); // ancien numero a 8 chiffres
   });
   it('criteres : 8 a 10 chiffres, ou nom et prenoms de 2 lettres au moins', () => {
-    const f = { onglet: 'TEL' as const, nom: '', prenoms: '', tel: '0701020' };
+    const f = { onglet: 'TEL' as const, nom: '', prenoms: '', ddn: '', tel: '0701020' };
     expect(criteresLocalisation(f)).toBeNull();
     expect(criteresLocalisation({ ...f, tel: '07010203' })).toEqual({ mode: 'TEL', tel: '07010203' });
     expect(criteresLocalisation({ ...f, tel: '07010203040' })).toBeNull();
-    const n = { onglet: 'NOM' as const, nom: ' koffi ', prenoms: 'a', tel: '' };
+    const n = { onglet: 'NOM' as const, nom: ' koffi ', prenoms: 'a', ddn: '', tel: '' };
     expect(criteresLocalisation(n)).toBeNull();
     expect(criteresLocalisation({ ...n, prenoms: 'aya  marie' })).toEqual({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA MARIE' });
   });
   it('mode NOM : prenoms 3 caracteres au moins, nom 2 (apres trim et espaces reduits)', () => {
-    const n = { onglet: 'NOM' as const, nom: 'KO', prenoms: 'AYA', tel: '' };
+    const n = { onglet: 'NOM' as const, nom: 'KO', prenoms: 'AYA', ddn: '', tel: '' };
     expect(criteresLocalisation(n)).toEqual({ mode: 'NOM', nom: 'KO', prenoms: 'AYA' });
     expect(criteresLocalisation({ ...n, prenoms: 'AY' })).toBeNull();
     expect(criteresLocalisation({ ...n, prenoms: '  AY  ' })).toBeNull();
@@ -138,6 +141,44 @@ describe('saisie', () => {
     // Nom de 2 lettres accepte meme si le serveur n'essaiera pas l'inversion (nom < 3).
     expect(criteresLocalisation({ ...n, nom: 'NA', prenoms: 'MARIE' })).toEqual({ mode: 'NOM', nom: 'NA', prenoms: 'MARIE' });
     expect(AIDE_SAISIE_NOM).toBe('2 lettres minimum pour le nom, 3 pour le prénom');
+  });
+});
+
+describe('date de naissance facultative (mode NOM)', () => {
+  const base = { ...FORM_LOCALISATION_VIDE, nom: 'KOFFI', prenoms: 'AYA' };
+
+  it('date vide : criteres identiques a avant, sans propriete ddnIso', () => {
+    expect(FORM_LOCALISATION_VIDE.ddn).toBe('');
+    expect(criteresLocalisation(base)).toStrictEqual({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA' });
+  });
+  it('date valide : envoyee en AAAA-MM-JJ', () => {
+    expect(criteresLocalisation({ ...base, ddn: '01/02/1990' })).toStrictEqual({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA', ddnIso: '1990-02-01' });
+  });
+  it('date commencee incomplete ou inexistante : aucune recherche', () => {
+    for (const ddn of ['0', '01/02', '01/02/199', '31/02/1990', '10/13/1990', '01/01/1899', '01/01/2999']) {
+      expect(criteresLocalisation({ ...base, ddn })).toBeNull();
+    }
+  });
+  it('nom et prenoms restent obligatoires avec les memes minimums', () => {
+    const avecDate = { ...base, ddn: '01/02/1990' };
+    expect(criteresLocalisation({ ...avecDate, nom: '' })).toBeNull();
+    expect(criteresLocalisation({ ...avecDate, nom: 'K' })).toBeNull();
+    expect(criteresLocalisation({ ...avecDate, prenoms: '' })).toBeNull();
+    expect(criteresLocalisation({ ...avecDate, prenoms: 'AY' })).toBeNull();
+  });
+  it('recherche par telephone : la date saisie dans l\'autre onglet est sans effet', () => {
+    const f = { ...base, onglet: 'TEL' as const, tel: '0701020304' };
+    for (const ddn of ['', '01/02', '31/02/1990', '01/02/1990']) {
+      expect(criteresLocalisation({ ...f, ddn })).toStrictEqual({ mode: 'TEL', tel: '0701020304' });
+    }
+  });
+  it('etat du champ et message affiche', () => {
+    expect(etatDdn('')).toBe('VIDE');
+    expect(etatDdn('01/02')).toBe('INCOMPLETE');
+    expect(etatDdn('31/02/1990')).toBe('INVALIDE');
+    expect(etatDdn('01/02/1990')).toBe('VALIDE');
+    expect(AIDE_DDN.INCOMPLETE).toContain('Date incomplète');
+    expect(AIDE_DDN.INVALIDE).toContain('Cette date n\'existe pas');
   });
 });
 

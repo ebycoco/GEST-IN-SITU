@@ -85,7 +85,9 @@ export function AppConsultation(props: {
     if (d.code === 'TROP_DE_RECHERCHES') return setMessage(messageTropDeRecherches(d.reessayerApresS));
     if (d.code === 'PARAMETRES_INVALIDES') return setMessage(MSG_CONSULTATION.parametres);
     if (d.code !== 'OK') return setMessage(MSG_CONSULTATION.serveur);
-    if (d.resultats.length === 0) return setMessage(MSG_CONSULTATION.aucune);
+    if (d.resultats.length === 0) {
+      return setMessage(cr.mode === 'NOM' && cr.ddnIso ? MSG_CONSULTATION.aucuneAvecDate : MSG_CONSULTATION.aucune);
+    }
     setRes(d);
   }
 

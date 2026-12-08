@@ -421,9 +421,11 @@ export async function delivrer(d: DemandeRetrait): Promise<Appel<ReponseRetrait>
 export async function localiser(cr: CriteresLocalisation): Promise<Appel<ReponseLocalisation>> {
   const client = await clientActif();
   if (!client) return { ok: false, echec: 'session' };
+  // p_ddn (0026, DATE DEFAULT NULL) n'est transmis que si la date est saisie : sans elle,
+  // l'appel reste celui de 0024.
   const args =
     cr.mode === 'NOM'
-      ? { p_nom: cr.nom, p_prenoms: cr.prenoms, p_tel: null }
+      ? { p_nom: cr.nom, p_prenoms: cr.prenoms, p_tel: null, ...(cr.ddnIso ? { p_ddn: cr.ddnIso } : {}) }
       : { p_nom: null, p_prenoms: null, p_tel: cr.tel };
   try {
     const { data, error, status } = await client

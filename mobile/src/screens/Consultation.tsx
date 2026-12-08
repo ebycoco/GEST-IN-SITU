@@ -3,10 +3,12 @@
 import type { FormEvent } from 'react';
 import { MSG_CONSULTATION, type Message } from '../lib/codes';
 import {
+  AIDE_DDN,
   AIDE_SAISIE_NOM,
   ALERTES,
   criteresLocalisation,
   dateRetrait,
+  etatDdn,
   FORM_LOCALISATION_VIDE,
   lienTel,
   phraseLieu,
@@ -16,7 +18,7 @@ import {
   type ReponseLocalisation,
   type Retrait,
 } from '../lib/consultation';
-import { formatIsoDate } from '../lib/masks';
+import { formatDateInput, formatIsoDate } from '../lib/masks';
 import { Bandeau, Pied } from '../ui';
 
 export function EcranLocaliser(props: {
@@ -28,8 +30,10 @@ export function EcranLocaliser(props: {
 }) {
   const { form, setForm } = props;
   const pret = criteresLocalisation(form) !== null;
-  // Aide du mode NOM visible seulement tant que le bouton est grise faute de saisie suffisante.
-  const aideNom = form.onglet === 'NOM' && !pret;
+  // Aide du mode NOM visible seulement tant que nom / prenoms sont insuffisants (la date,
+  // facultative, a sa propre aide sous son champ).
+  const aideNom = form.onglet === 'NOM' && criteresLocalisation({ ...form, ddn: '' }) === null;
+  const ddn = etatDdn(form.ddn);
 
   function soumettre(e: FormEvent) {
     e.preventDefault();
@@ -73,6 +77,23 @@ export function EcranLocaliser(props: {
             {champTexte('nom', 'Nom', 'Ex : KOFFI', 100)}
             {champTexte('prenoms', 'Prénoms (un seul suffit)', 'Ex : AYA', 150)}
             {aideNom && <span className="aide" id="c-nom-aide">{AIDE_SAISIE_NOM}</span>}
+            <div className="champ">
+              <label htmlFor="c-ddn">Date de naissance (facultatif)</label>
+              <input
+                id="c-ddn"
+                className={`saisie${ddn === 'INVALIDE' ? ' err' : ''}`}
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                autoComplete="off"
+                placeholder="JJ/MM/AAAA"
+                value={form.ddn}
+                onChange={(e) => setForm({ ...form, ddn: formatDateInput(e.target.value) })}
+                aria-invalid={ddn === 'INVALIDE'}
+                aria-describedby="c-ddn-aide"
+              />
+              <span className="aide" id="c-ddn-aide">{AIDE_DDN[ddn]}</span>
+            </div>
           </>
         ) : (
           <div className="champ">

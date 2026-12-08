@@ -123,6 +123,8 @@ export function EcranConnexion(props: {
           {envoi ? (<><span className="spin" aria-hidden="true" /> Connexion...</>) : 'Se connecter'}
         </button>
         <div className="version">Connexion Internet requise · v1</div>
+        {/* Meme signature que l'ecran de connexion Windows. */}
+        <div className="version">© Ebychoco {new Date().getFullYear()} - Tous droits réservés</div>
       </Pied>
     </form>
   );

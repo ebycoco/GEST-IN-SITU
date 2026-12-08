@@ -139,6 +139,19 @@ describe('profil consultation', () => {
     expect(cles()).toEqual([CLE_ACTIVITE, CLE_AUTH, CLE_LOGIN].sort());
   });
 
+  it('date de naissance : p_ddn transmis seulement quand elle est saisie', async () => {
+    poserSession({ jeton: jeton(claims), activiteIlYaMs: 1000 });
+    await restaurerSession();
+    const reponse = { data: { code: 'OK', resultats: [] }, error: null, status: 200 };
+    abortSignal.mockResolvedValueOnce(reponse);
+    await localiser({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA', ddnIso: '1990-02-01' });
+    expect(rpc.mock.lastCall).toStrictEqual(['fn_mobile_localiser_carte', { p_nom: 'KOFFI', p_prenoms: 'AYA', p_tel: null, p_ddn: '1990-02-01' }]);
+    abortSignal.mockResolvedValueOnce(reponse);
+    await localiser({ mode: 'NOM', nom: 'KOFFI', prenoms: 'AYA' });
+    // toStrictEqual : la cle p_ddn doit etre absente, pas seulement indefinie.
+    expect(rpc.mock.lastCall).toStrictEqual(['fn_mobile_localiser_carte', { p_nom: 'KOFFI', p_prenoms: 'AYA', p_tel: null }]);
+  });
+
   it('echecs : reseau, role, exception, session fermee', async () => {
     poserSession({ jeton: jeton(claims), activiteIlYaMs: 1000 });
     await restaurerSession();
