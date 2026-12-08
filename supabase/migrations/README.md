@@ -1491,6 +1491,13 @@ par appel. Contrôle après application (requête ci-dessous) : **9/9 lignes à 
 1944 kB (nom) + 3832 kB (téléphone), base 288 MB. Le test SQL 0024 n'est **pas** rejoué en
 production (il crée des comptes et des cartes de test).
 
+**Site téléphone de production republié le 2026-12-08** (écran de consultation, bouton
+d'installation, nom « GEST-IN-SITU », cache `gis-mobile-v5`) : build avec l'URL prod,
+`vercel.json` de la copie publiée corrigé (`connect-src` = `itvyayakwgzvfqvdrgyv`, sans BOM),
+`vercel deploy --prod --project gis-verification-prod` depuis une copie hors dépôt. Contrôle en
+ligne : page 200, CSP prod, JS `index-D-WT0Zoz.js` sans référence au dev. Attention :
+`mobile/public/vercel.json` du dépôt pointe toujours vers le dev (à corriger à chaque build prod).
+
 **Ajouts du 2026-12-08** :
 
 | Décision | Mise en œuvre | Code renvoyé |
@@ -1531,7 +1538,7 @@ blocage fixe.
    poste envoie une ligne `t_users` refusée par l'ancienne contrainte à 9 rôles).
 2. 0025 (index), une instruction par exécution, quand le trafic est calme.
 3. Puis seulement : version poste (création du compte) et site téléphone (écran de
-   consultation).
+   consultation ; site téléphone fait le 2026-12-08).
 4. **Ne plus jamais rejouer 0017** après 0024 (elle remettrait les contraintes à 9 rôles et
    échouerait dès qu'un compte de consultation existe), ni la section 4 de 0018 (blocage
    fixe effacé).
